@@ -77,35 +77,28 @@ export async function getOwnStudentSubmission(studentId, submissionId, include) 
 /**
  * ข้อสอบที่นักเรียนคนนี้มีสิทธิ์ทำ (เปิดสอบแล้ว + ถูก assign เข้าห้องที่ตัวเองอยู่)
  * ถ้าข้อสอบตั้ง IP restriction ไว้ จะตรวจ client IP ด้วย (เฉพาะตอน "เข้าทำ" — ดูรายละเอียดข้อสอบ/เริ่มทำ)
- *
- * กรณีนักเรียนอยู่หลายห้องที่ได้ข้อสอบชุดเดียวกัน → ถือว่า "เปิด" เมื่อมีอย่างน้อย 1 ห้อง
- * ที่อยู่ในช่วงเวลาสอบ (เดิมขึ้นกับลำดับแถวที่ฐานข้อมูลคืนมา)
  */
 export async function getExamForStudent(examId, studentId, include, { clientIp } = {}) {
-  const exam = await prisma.exam.findUnique({ where: { id: examId }, include });
+  // ต้อง include assignments + classroom.enrollments เสมอ เพื่อตรวจสิทธิ์ด้านล่าง
+  const exam = await prisma.exam.findUnique({
+    where: { id: examId },
+    include: {
+      ...include,
+      assignments: { include: { classroom: { include: { enrollments: true } } } },
+    },
+  });
   if (!exam) throw ApiError.notFound('ไม่พบข้อสอบ');
   if (exam.status !== 'PUBLISHED') throw ApiError.forbidden('ข้อสอบนี้ยังไม่เปิดให้ทำ');
 
-  // ดึงเฉพาะช่วงเวลาเปิด–ปิดของ assignment ที่นักเรียนคนนี้มีสิทธิ์
-  // (เดิม include classroom.enrollments ทั้งห้อง ทำให้ข้อมูลบานปลายตามจำนวนนักเรียน)
-  const windows = await prisma.examAssignment.findMany({
-    where: { examId, classroom: { enrollments: { some: { studentId } } } },
-    select: { availableFrom: true, availableTo: true },
-  });
-
-  if (windows.length === 0) throw ApiError.forbidden('คุณไม่ได้อยู่ในห้องเรียนที่ได้รับมอบหมายข้อสอบนี้');
-
   const now = new Date();
-  const isOpen = (window) =>
-    (!window.availableFrom || now >= window.availableFrom) &&
-    (!window.availableTo || now <= window.availableTo);
+  const assignment = exam.assignments.find((item) =>
+    item.classroom.enrollments.some((enrollment) => enrollment.studentId === studentId),
+  );
 
-  if (!windows.some(isOpen)) {
-    // ยังมีห้องที่ยังไม่ถึงเวลา → บอกเหตุผลนั้นก่อน ไม่งั้นถือว่าเลยเวลาทุกห้อง
-    const upcoming = windows.some((window) => window.availableFrom && now < window.availableFrom);
-    throw ApiError.forbidden(upcoming ? 'ยังไม่ถึงเวลาทำข้อสอบ' : 'เลยเวลาทำข้อสอบแล้ว');
-  }
-
+  if (!assignment) throw ApiError.forbidden('คุณไม่ได้อยู่ในห้องเรียนที่ได้รับมอบหมายข้อสอบนี้');
+  if (assignment.availableFrom && now < assignment.availableFrom)
+    throw ApiError.forbidden('ยังไม่ถึงเวลาทำข้อสอบ');
+  if (assignment.availableTo && now > assignment.availableTo) throw ApiError.forbidden('เลยเวลาทำข้อสอบแล้ว');
   if (!isIpAllowed(clientIp, exam.allowedIpRanges)) {
     throw ApiError.forbidden('เครื่องนี้ไม่ได้รับอนุญาตให้ทำข้อสอบชุดนี้ (จำกัด IP) กรุณาเชื่อมต่อผ่านเครือข่ายที่กำหนด');
   }
