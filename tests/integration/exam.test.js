@@ -11,6 +11,7 @@ import {
   createExam,
   createPublishedExam,
   createStudent,
+  createSubmission,
   createTeacher,
   enroll,
 } from '../helpers/fixtures.js';
@@ -480,6 +481,66 @@ describe('เกณฑ์ตัดเกรด (replaceCutoffs)', () => {
       400,
       /ซ้ำ/,
     );
+  });
+
+  it('เปลี่ยนเกณฑ์แล้วคิดทุกใบที่ส่งแล้ว (ข้าม IN_PROGRESS, คง RELEASED)', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const { exam, mc } = await createPublishedExam(teacher, classroom);
+
+    const submittedStudent = await createStudent({ fullName: 'ส่งแล้ว' });
+    const submitted = await createSubmission(exam, submittedStudent, {
+      status: 'SUBMITTED',
+      submittedAt: new Date(),
+    });
+    await prisma.answer.create({
+      data: {
+        submissionId: submitted.id,
+        questionId: mc.id,
+        choiceId: mc.choices[0].id,
+        isCorrect: true,
+        autoGraded: true,
+        awardedPoints: 2,
+      },
+    });
+
+    const inProgressStudent = await createStudent({ fullName: 'กำลังทำ' });
+    const inProgress = await createSubmission(exam, inProgressStudent, { status: 'IN_PROGRESS' });
+
+    const releasedStudent = await createStudent({ fullName: 'ปล่อยผลแล้ว' });
+    const released = await createSubmission(exam, releasedStudent, {
+      status: 'RELEASED',
+      submittedAt: new Date(),
+      releasedAt: new Date(),
+    });
+    await prisma.answer.create({
+      data: {
+        submissionId: released.id,
+        questionId: mc.id,
+        choiceId: mc.choices[0].id,
+        isCorrect: true,
+        autoGraded: true,
+        awardedPoints: 2,
+      },
+    });
+
+    // เกณฑ์ใหม่: A ตั้งแต่ 40% → ใบที่ได้ 2/4 = 50% ต้องได้ A
+    await examService.replaceCutoffs(teacher, exam.id, [
+      { grade: 'A', minPercent: 40 },
+      { grade: 'F', minPercent: 0 },
+    ]);
+
+    const storedSubmitted = await prisma.submission.findUnique({ where: { id: submitted.id } });
+    assert.equal(storedSubmitted.status, 'GRADED');
+    assert.equal(storedSubmitted.grade, 'A');
+
+    const storedInProgress = await prisma.submission.findUnique({ where: { id: inProgress.id } });
+    assert.equal(storedInProgress.status, 'IN_PROGRESS');
+    assert.equal(storedInProgress.grade, null);
+
+    const storedReleased = await prisma.submission.findUnique({ where: { id: released.id } });
+    assert.equal(storedReleased.status, 'RELEASED');
+    assert.equal(storedReleased.grade, 'A');
   });
 });
 

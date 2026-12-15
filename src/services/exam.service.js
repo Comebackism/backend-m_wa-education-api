@@ -8,7 +8,7 @@ import {
   actorId,
   isAdminActor,
 } from '../lib/access.js';
-import { recalculateExamTotals, recalculateSubmission, round2 } from '../lib/grading.js';
+import { recalculateExamSubmissions, recalculateExamTotals, round2 } from '../lib/grading.js';
 import { serializeStudentSubmission, toNumber } from '../lib/serialize.js';
 import { parsePagination, runPaginated } from '../lib/pagination.js';
 import { toCsv } from '../lib/csv.js';
@@ -383,14 +383,8 @@ export async function replaceCutoffs(teacherId, examId, cutoffs) {
     });
   });
 
-  // เกณฑ์เปลี่ยน → คะแนนเกรดของคนที่ตรวจแล้วต้องคิดใหม่
-  const submissions = await prisma.submission.findMany({
-    where: { examId, status: { in: ['SUBMITTED', 'GRADED', 'RELEASED'] } },
-    select: { id: true },
-  });
-  for (const submission of submissions) {
-    await recalculateSubmission(submission.id);
-  }
+  // เกณฑ์เปลี่ยน → คะแนนเกรดของคนที่ตรวจแล้วต้องคิดใหม่ (query คงที่ ไม่วนทีละใบ)
+  await recalculateExamSubmissions(examId);
 
   return prisma.gradeCutoff.findMany({ where: { examId }, orderBy: { minPercent: 'desc' } });
 }
