@@ -132,6 +132,44 @@ describe('importStudentsFromFile — บัญชีเดิม', () => {
     assert.match(result.message, /ข้าม 1 คน/);
   });
 
+  it('ไฟล์เดียวมีทั้งคนใหม่ คนเดิมที่ยังไม่อยู่ และคนที่อยู่แล้ว → นับถูกทุกสถานะ', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+
+    const existing = await createStudent({ email: uniqueEmail('existing'), studentCode: 'MIX01' });
+    const member = await createStudent({ email: uniqueEmail('member'), studentCode: 'MIX02' });
+    await enroll(member, classroom);
+
+    const newEmail = uniqueEmail('fresh');
+    const buffer = await rosterBuffer([
+      ['MIX01', existing.fullName, existing.email, ''],
+      ['MIX02', member.fullName, member.email, ''],
+      ['MIX03', 'นักเรียนใหม่', newEmail, 'FreshPass1!'],
+    ]);
+
+    const result = await classroomService.importStudentsFromFile(
+      teacher,
+      classroom.id,
+      { buffer, filename: 'r.csv' },
+      {},
+    );
+
+    assert.equal(result.created, 1);
+    assert.equal(result.enrolled, 1);
+    assert.equal(result.skipped, 1);
+
+    const created = await prisma.user.findUnique({ where: { email: newEmail } });
+    assert.ok(created);
+
+    for (const student of [existing, member, created]) {
+      const enrollment = await prisma.enrollment.findFirst({
+        where: { classroomId: classroom.id, studentId: student.id },
+      });
+      assert.ok(enrollment, `ต้องมี enrollment ของ ${student.email}`);
+    }
+    assert.equal(await prisma.enrollment.count({ where: { classroomId: classroom.id } }), 3);
+  });
+
   it('อีเมลตรงกับบัญชีครู → error ทั้งไฟล์', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);

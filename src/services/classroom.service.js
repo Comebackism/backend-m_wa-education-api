@@ -346,34 +346,51 @@ export async function importStudentsFromFile(
   }
 
   // ---- สร้างบัญชีใหม่ + ผูกเข้าห้องใน transaction เดียว ----
+  const createdItems = items.filter((item) => item.status === 'created');
+
+  // bcrypt ทำงานหนัก: hash ทีละคนก่อนเข้า transaction (เหมือนเดิม) เพื่อไม่ให้ธุรกรรมถือ lock นาน
   const passwordHashes = new Map();
-  for (const item of items) {
-    if (item.status === 'created') {
-      passwordHashes.set(item.row, await hashPassword(item.temporaryPassword));
-    }
+  for (const item of createdItems) {
+    passwordHashes.set(item.row, await hashPassword(item.temporaryPassword));
   }
 
+  const existingIdByRow = new Map(plan.map((row) => [row.rowNumber, row.existing?.id ?? null]));
+
   await prisma.$transaction(async (tx) => {
-    for (const item of items) {
-      if (item.status === 'skipped') continue;
+    // สร้างบัญชีทั้งหมดใน 1 statement (เดิม create ทีละคน)
+    if (createdItems.length > 0) {
+      await tx.user.createMany({
+        data: createdItems.map((item) => ({
+          email: item.email,
+          fullName: item.fullName,
+          studentCode: item.studentCode ?? null,
+          role: 'STUDENT',
+          passwordHash: passwordHashes.get(item.row),
+        })),
+      });
+    }
 
-      let studentId;
-      if (item.status === 'created') {
-        const student = await tx.user.create({
-          data: {
-            email: item.email,
-            fullName: item.fullName,
-            studentCode: item.studentCode ?? null,
-            role: 'STUDENT',
-            passwordHash: passwordHashes.get(item.row),
-          },
-        });
-        studentId = student.id;
-      } else {
-        studentId = plan.find((row) => row.rowNumber === item.row).existing.id;
-      }
+    // createMany ไม่คืน id → ดึงกลับทีเดียวเพื่อเอาไปผูก enrollment
+    const createdUsers =
+      createdItems.length > 0
+        ? await tx.user.findMany({
+            where: { email: { in: createdItems.map((item) => item.email) } },
+            select: { id: true, email: true },
+          })
+        : [];
+    const createdIdByEmail = new Map(createdUsers.map((user) => [user.email, user.id]));
 
-      await tx.enrollment.create({ data: { classroomId, studentId } });
+    // ผูกเข้าห้องทั้งหมดใน 1 statement (เดิม create ทีละคน)
+    const enrollmentRows = items
+      .filter((item) => item.status !== 'skipped')
+      .map((item) => ({
+        classroomId,
+        studentId:
+          item.status === 'created' ? createdIdByEmail.get(item.email) : existingIdByRow.get(item.row),
+      }));
+
+    if (enrollmentRows.length > 0) {
+      await tx.enrollment.createMany({ data: enrollmentRows });
     }
   });
 
