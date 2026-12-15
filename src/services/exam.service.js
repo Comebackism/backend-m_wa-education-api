@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../lib/errors.js';
 import {
@@ -313,26 +315,42 @@ export async function importQuestionsFromFile(
     orderBy: { order: 'desc' },
     select: { order: true },
   });
-  let order = last?.order ?? 0;
+  const startOrder = (last?.order ?? 0) + 1;
 
-  const created = await prisma.$transaction(
-    questions.map((question) => {
-      order += 1;
-      return prisma.question.create({
-        data: {
-          examId,
-          type: question.type,
-          prompt: question.prompt,
-          points: question.points,
-          order,
-          referenceText: question.referenceText,
-          explanation: question.explanation,
-          ...(question.choices ? { choices: { create: question.choices } } : {}),
-        },
-        select: { id: true, type: true, prompt: true, points: true, order: true },
-      });
-    }),
+  // เตรียม id/order เอง เพื่อ insert ทั้งชุดด้วย createMany (เดิม create ทีละข้อ)
+  const questionRows = questions.map((question, index) => ({
+    id: randomUUID(),
+    examId,
+    type: question.type,
+    prompt: question.prompt,
+    points: question.points,
+    order: startOrder + index,
+    referenceText: question.referenceText ?? null,
+    explanation: question.explanation ?? null,
+  }));
+
+  const choiceRows = questions.flatMap((question, index) =>
+    (question.choices ?? []).map((choice, choiceIndex) => ({
+      questionId: questionRows[index].id,
+      label: choice.label,
+      text: choice.text,
+      isCorrect: choice.isCorrect,
+      order: choice.order ?? choiceIndex,
+    })),
   );
+
+  await prisma.$transaction(async (tx) => {
+    await tx.question.createMany({ data: questionRows });
+    if (choiceRows.length > 0) await tx.choice.createMany({ data: choiceRows });
+  });
+
+  const created = questionRows.map((row) => ({
+    id: row.id,
+    type: row.type,
+    prompt: row.prompt,
+    points: toNumber(row.points),
+    order: row.order,
+  }));
 
   await recalculateExamTotals(examId);
 

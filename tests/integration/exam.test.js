@@ -377,6 +377,89 @@ describe('importQuestionsFromFile', () => {
     assert.equal(await prisma.question.count({ where: { examId: exam.id } }), 1);
   });
 
+  it('หลายข้อในไฟล์เดียว → ต่อลำดับจากข้อเดิม และผูกตัวเลือก/คำตอบอ้างอิงครบ', async () => {
+    const teacher = await createTeacher();
+    const exam = await createExam(teacher);
+    await addTextQuestion(exam, { order: 1, prompt: 'ข้อเดิม' });
+
+    const buffer = Buffer.from(
+      toCsvRows(
+        [
+          Q_HEADER,
+          mcRow, // ปรนัย 4 ตัวเลือก เฉลย A
+          ['อัตนัย', 'จงอธิบายสั้น', '3', '', '', '', '', '', 'แนวคำตอบใหม่', 'อธิบายใหม่'],
+        ],
+        { bom: true },
+      ),
+      'utf8',
+    );
+
+    const result = await examService.importQuestionsFromFile(
+      teacher,
+      exam.id,
+      { buffer, filename: 'q.csv' },
+      {},
+    );
+
+    assert.equal(result.imported, 2);
+    assert.equal(result.incomingPoints, 5);
+    assert.equal(result.totalsPoints, 7); // 2 (ข้อเดิม) + 5 (ที่นำเข้า)
+    assert.deepEqual(
+      result.questions.map((question) => question.order),
+      [2, 3],
+    );
+
+    const stored = await prisma.question.findMany({
+      where: { examId: exam.id },
+      orderBy: { order: 'asc' },
+      include: { choices: { orderBy: { order: 'asc' } } },
+    });
+    assert.equal(stored.length, 3);
+    const [, importedMc, importedText] = stored;
+
+    assert.equal(importedMc.type, 'MULTIPLE_CHOICE');
+    assert.equal(importedMc.prompt, 'ข้อใดถูก?');
+    assert.equal(importedMc.explanation, 'อธิบาย');
+    assert.equal(importedMc.referenceText, null);
+    assert.deepEqual(
+      importedMc.choices.map((choice) => choice.label),
+      ['A', 'B', 'C', 'D'],
+    );
+    assert.deepEqual(
+      importedMc.choices.map((choice) => choice.order),
+      [0, 1, 2, 3],
+    );
+    assert.deepEqual(
+      importedMc.choices.filter((choice) => choice.isCorrect).map((choice) => choice.label),
+      ['A'],
+    );
+
+    assert.equal(importedText.type, 'SHORT_ANSWER');
+    assert.equal(importedText.referenceText, 'แนวคำตอบใหม่');
+    assert.equal(importedText.explanation, 'อธิบายใหม่');
+    assert.equal(importedText.choices.length, 0);
+  });
+
+  it('ไฟล์ที่มีแต่อัตนัย → ไม่สร้างตัวเลือกเลย', async () => {
+    const teacher = await createTeacher();
+    const exam = await createExam(teacher);
+    const buffer = Buffer.from(
+      toCsvRows([Q_HEADER, ['อัตนัย', 'จงอธิบาย', '1', '', '', '', '', '', '', '']], { bom: true }),
+      'utf8',
+    );
+
+    const result = await examService.importQuestionsFromFile(
+      teacher,
+      exam.id,
+      { buffer, filename: 'q.csv' },
+      {},
+    );
+
+    assert.equal(result.imported, 1);
+    assert.equal(result.totalsPoints, 1);
+    assert.equal(await prisma.choice.count(), 0);
+  });
+
   it('มีแถวผิด → ไม่นำเข้าสักข้อ + details ระบุแถว', async () => {
     const teacher = await createTeacher();
     const exam = await createExam(teacher);
