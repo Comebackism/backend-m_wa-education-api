@@ -13,7 +13,11 @@ import {
   enroll,
 } from '../helpers/fixtures.js';
 import { expectApiError } from '../helpers/api-error.js';
-import { recalculateExamSubmissions, recalculateSubmission } from '../../src/lib/grading.js';
+import {
+  recalculateExamSubmissions,
+  recalculateExamTotals,
+  recalculateSubmission,
+} from '../../src/lib/grading.js';
 import * as gradingService from '../../src/services/grading.service.js';
 import * as submissionService from '../../src/services/submission.service.js';
 
@@ -595,5 +599,101 @@ describe('recalculateExamSubmissions', () => {
     assert.equal(results.length, 1);
     const stored = await prisma.submission.findUnique({ where: { id: results[0].id } });
     assert.equal(stored.status, 'GRADED');
+  });
+});
+
+describe('recalculateExamTotals', () => {
+  it('ตั้ง totalsPoints และคิดคะแนนทุกใบที่ส่งแล้ว (ข้าม IN_PROGRESS, คง RELEASED)', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const { exam, mc } = await createPublishedExam(teacher, classroom);
+
+    // ใบที่ส่งแล้ว ตอบปรนัยถูก 2/4 คะแนน
+    const submittedStudent = await createStudent({ fullName: 'ส่งแล้ว' });
+    const submitted = await createSubmission(exam, submittedStudent, {
+      status: 'SUBMITTED',
+      submittedAt: new Date(),
+    });
+    await prisma.answer.create({
+      data: {
+        submissionId: submitted.id,
+        questionId: mc.id,
+        choiceId: mc.choices[0].id,
+        isCorrect: true,
+        autoGraded: true,
+        awardedPoints: 2,
+      },
+    });
+
+    // ใบที่ยังทำอยู่ — ต้องไม่ถูกแตะ
+    const inProgressStudent = await createStudent({ fullName: 'กำลังทำ' });
+    const inProgress = await createSubmission(exam, inProgressStudent, { status: 'IN_PROGRESS' });
+
+    // ใบที่ปล่อยผลแล้ว — คะแนนใหม่แต่คงสถานะ RELEASED
+    const releasedStudent = await createStudent({ fullName: 'ปล่อยผลแล้ว' });
+    const released = await createSubmission(exam, releasedStudent, {
+      status: 'RELEASED',
+      submittedAt: new Date(),
+      releasedAt: new Date(),
+    });
+    await prisma.answer.create({
+      data: {
+        submissionId: released.id,
+        questionId: mc.id,
+        choiceId: mc.choices[0].id,
+        isCorrect: true,
+        autoGraded: true,
+        awardedPoints: 2,
+      },
+    });
+
+    const totalsPoints = await recalculateExamTotals(exam.id);
+    assert.equal(totalsPoints, 4);
+
+    const storedExam = await prisma.exam.findUnique({ where: { id: exam.id } });
+    assert.equal(Number(storedExam.totalsPoints), 4);
+
+    const storedSubmitted = await prisma.submission.findUnique({ where: { id: submitted.id } });
+    assert.equal(storedSubmitted.status, 'GRADED');
+    assert.equal(Number(storedSubmitted.totalScore), 2);
+    assert.equal(Number(storedSubmitted.percent), 50);
+
+    const storedInProgress = await prisma.submission.findUnique({ where: { id: inProgress.id } });
+    assert.equal(storedInProgress.status, 'IN_PROGRESS');
+    assert.equal(Number(storedInProgress.percent), 0);
+
+    const storedReleased = await prisma.submission.findUnique({ where: { id: released.id } });
+    assert.equal(storedReleased.status, 'RELEASED');
+    assert.equal(Number(storedReleased.totalScore), 2);
+  });
+
+  it('ข้อสอบยังไม่มีข้อคำถาม → totalsPoints 0 และเปอร์เซ็นต์เป็น 0', async () => {
+    const teacher = await createTeacher();
+    const exam = await createExam(teacher);
+    const student = await createStudent();
+    const submission = await createSubmission(exam, student, {
+      status: 'SUBMITTED',
+      submittedAt: new Date(),
+    });
+
+    const totalsPoints = await recalculateExamTotals(exam.id);
+    assert.equal(totalsPoints, 0);
+
+    const stored = await prisma.submission.findUnique({ where: { id: submission.id } });
+    assert.equal(Number(stored.percent), 0);
+    assert.equal(Number(stored.totalScore), 0);
+  });
+
+  it('คะแนนเต็มที่มีเศษทศนิยม → totalsPoints ถูกปัด 2 ตำแหน่ง', async () => {
+    const teacher = await createTeacher();
+    const exam = await createExam(teacher);
+    await addChoiceQuestion(exam, { points: 0.1, order: 1 });
+    await addChoiceQuestion(exam, { points: 0.2, order: 2 });
+
+    const totalsPoints = await recalculateExamTotals(exam.id);
+    assert.equal(totalsPoints, 0.3);
+
+    const stored = await prisma.exam.findUnique({ where: { id: exam.id } });
+    assert.equal(Number(stored.totalsPoints), 0.3);
   });
 });

@@ -195,23 +195,20 @@ export async function recalculateExamSubmissions(examId, { submissionIds, totalP
 
 /**
  * คิดคะแนนเต็มของข้อสอบใหม่ (เรียกหลังเพิ่ม/แก้/ลบข้อสอบ)
+ * แล้วคิดคะแนนทุกใบที่ส่งแล้วใหม่ใน query คงที่ (ไม่วนทีละใบ)
  */
 export async function recalculateExamTotals(examId) {
   const questions = await prisma.question.findMany({
     where: { examId },
     select: { points: true },
   });
-  const totalsPoints = round2(questions.reduce((sum, question) => sum + toNumber(question.points), 0));
+  // ใช้ผลบวกดิบ (ไม่ปัด) ในการคิดเปอร์เซ็นต์ต่อใบให้ตรงสูตรเดิมของ recalculateSubmission
+  const rawPoints = questions.reduce((sum, question) => sum + toNumber(question.points), 0);
+  const totalsPoints = round2(rawPoints);
 
   await prisma.exam.update({ where: { id: examId }, data: { totalsPoints } });
 
-  const submissions = await prisma.submission.findMany({
-    where: { examId, status: { in: ['SUBMITTED', 'GRADED', 'RELEASED'] } },
-    select: { id: true },
-  });
-  for (const submission of submissions) {
-    await recalculateSubmission(submission.id);
-  }
+  await recalculateExamSubmissions(examId, { totalPoints: rawPoints });
 
   return totalsPoints;
 }
