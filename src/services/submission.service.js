@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../lib/errors.js';
 import { getExamForStudent, getOwnStudentSubmission } from '../lib/access.js';
@@ -106,24 +108,39 @@ export async function saveAnswers(submissionId, studentId, answers) {
     // ตรวจสถานะซ้ำหลังล็อกแถว: ถ้า submit ทำงานไปก่อนแล้ว จะไม่เขียนทับคำตอบ
     assertEditable(await lockSubmission(tx, submissionId, studentId));
 
+    // กัน questionId ซ้ำในชุดเดียว: PostgreSQL ไม่อนุญาตให้ ON CONFLICT อัปเดตแถวเดิมสองครั้ง
+    // ในคำสั่งเดียว (พฤติกรรมเดิมเขียนทีละรายการ → ค่าสุดท้ายชนะ)
+    const answerByQuestion = new Map();
     for (const item of answers) {
-      await tx.answer.upsert({
-        where: { submissionId_questionId: { submissionId, questionId: item.questionId } },
-        create: {
-          submissionId,
-          questionId: item.questionId,
-          choiceId: item.choiceId ?? null,
-          textAnswer: item.textAnswer ?? null,
-        },
-        update: {
-          choiceId: item.choiceId ?? null,
-          textAnswer: item.textAnswer ?? null,
-        },
+      answerByQuestion.set(item.questionId, {
+        id: randomUUID(),
+        submissionId,
+        questionId: item.questionId,
+        choiceId: item.choiceId ?? null,
+        textAnswer: item.textAnswer ?? null,
       });
     }
+    const rows = [...answerByQuestion.values()];
+
+    // upsert ทั้งชุดใน 1 statement (เดิมวนทีละรายการ = N round-trip ระหว่างสอบ)
+    await tx.$executeRaw`
+      INSERT INTO "answers" ("id", "submissionId", "questionId", "choiceId", "textAnswer", "updatedAt")
+      SELECT v."id", v."submissionId", v."questionId", v."choiceId", v."textAnswer", (NOW() AT TIME ZONE 'UTC')
+      FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS v(
+        id uuid,
+        "submissionId" uuid,
+        "questionId" uuid,
+        "choiceId" uuid,
+        "textAnswer" text
+      )
+      ON CONFLICT ("submissionId", "questionId") DO UPDATE
+      SET "choiceId" = EXCLUDED."choiceId",
+          "textAnswer" = EXCLUDED."textAnswer",
+          "updatedAt" = (NOW() AT TIME ZONE 'UTC')
+    `;
 
     return tx.answer.findMany({
-      where: { submissionId, questionId: { in: answers.map((item) => item.questionId) } },
+      where: { submissionId, questionId: { in: rows.map((row) => row.questionId) } },
     });
   });
 

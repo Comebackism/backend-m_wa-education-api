@@ -112,6 +112,57 @@ describe('saveAnswers', () => {
     assert.equal(answers[0].choiceId, mc.choices[2].id);
   });
 
+  it('สร้างใหม่และทับเดิมพร้อมกันในครั้งเดียว', async () => {
+    const { student, exam, mc, text } = await setup();
+    const submission = await submissionService.startSubmission(exam.id, student.id);
+    await submissionService.saveAnswers(submission.id, student.id, [
+      { questionId: text.id, textAnswer: 'ร่างแรก' },
+    ]);
+
+    const result = await submissionService.saveAnswers(submission.id, student.id, [
+      { questionId: mc.id, choiceId: mc.choices[0].id },
+      { questionId: text.id, textAnswer: 'แก้แล้ว' },
+    ]);
+    assert.equal(result.savedCount, 2);
+
+    const answers = await prisma.answer.findMany({ where: { submissionId: submission.id } });
+    assert.equal(answers.length, 2);
+    assert.equal(answers.find((answer) => answer.questionId === text.id).textAnswer, 'แก้แล้ว');
+    assert.equal(answers.find((answer) => answer.questionId === mc.id).choiceId, mc.choices[0].id);
+  });
+
+  it('questionId ซ้ำในชุดเดียว → ค่าสุดท้ายชนะ', async () => {
+    const { student, exam, mc } = await setup();
+    const submission = await submissionService.startSubmission(exam.id, student.id);
+
+    const result = await submissionService.saveAnswers(submission.id, student.id, [
+      { questionId: mc.id, choiceId: mc.choices[1].id },
+      { questionId: mc.id, choiceId: mc.choices[2].id },
+    ]);
+    assert.equal(result.savedCount, 1);
+
+    const answers = await prisma.answer.findMany({ where: { submissionId: submission.id } });
+    assert.equal(answers.length, 1);
+    assert.equal(answers[0].choiceId, mc.choices[2].id);
+  });
+
+  it('ล้างคำตอบเดิมได้ด้วยการส่ง null', async () => {
+    const { student, exam, text } = await setup();
+    const submission = await submissionService.startSubmission(exam.id, student.id);
+    await submissionService.saveAnswers(submission.id, student.id, [
+      { questionId: text.id, textAnswer: 'เคยตอบไว้' },
+    ]);
+
+    await submissionService.saveAnswers(submission.id, student.id, [
+      { questionId: text.id, textAnswer: null },
+    ]);
+
+    const answer = await prisma.answer.findFirst({
+      where: { submissionId: submission.id, questionId: text.id },
+    });
+    assert.equal(answer.textAnswer, null);
+  });
+
   it('ข้อที่ไม่มีในชุด → 400', async () => {
     const { student, exam } = await setup();
     const submission = await submissionService.startSubmission(exam.id, student.id);
