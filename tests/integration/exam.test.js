@@ -791,6 +791,72 @@ describe('ฝั่งนักเรียน (listStudentExams / getStudentExa
     await expectApiError(examService.getStudentExamDetail(exam.id, student.id), 403, /เลยเวลา/);
   });
 
+  it('ไม่ได้อยู่ในห้องที่ได้รับมอบหมาย → 403', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const outsider = await createStudent();
+    const { exam } = await createPublishedExam(teacher, classroom);
+
+    await expectApiError(examService.getStudentExamDetail(exam.id, outsider.id), 403, /ไม่ได้อยู่ในห้องเรียน/);
+  });
+
+  it('อยู่หลายห้องที่ได้ข้อสอบชุดเดียวกัน → เข้าได้ถ้ามีอย่างน้อย 1 ห้องเปิด', async () => {
+    const teacher = await createTeacher();
+    const closedClassroom = await createClassroom(teacher, { name: 'ห้องที่ปิดแล้ว' });
+    const openClassroom = await createClassroom(teacher, { name: 'ห้องที่ยังเปิด' });
+    const student = await createStudent();
+    await enroll(student, closedClassroom);
+    await enroll(student, openClassroom);
+
+    const { exam } = await createPublishedExam(teacher, closedClassroom);
+    const openAssignment = await assignClassroom(exam, openClassroom);
+    const closedAssignment = await prisma.examAssignment.findFirst({
+      where: { examId: exam.id, classroomId: closedClassroom.id },
+    });
+    await prisma.examAssignment.update({
+      where: { id: closedAssignment.id },
+      data: { availableFrom: null, availableTo: new Date(Date.now() - 60_000) },
+    });
+    await prisma.examAssignment.update({
+      where: { id: openAssignment.id },
+      data: { availableFrom: null, availableTo: null },
+    });
+
+    const detail = await examService.getStudentExamDetail(exam.id, student.id);
+    assert.equal(detail.id, exam.id);
+  });
+
+  it('อยู่หลายห้องแต่ปิดทุกห้อง → 403 เลยเวลา', async () => {
+    const { teacher, exam, student } = await setup();
+    const otherClassroom = await createClassroom(teacher, { name: 'ห้องที่สอง' });
+    await enroll(student, otherClassroom);
+    await assignClassroom(exam, otherClassroom);
+    await prisma.examAssignment.updateMany({
+      where: { examId: exam.id },
+      data: { availableFrom: null, availableTo: new Date(Date.now() - 60_000) },
+    });
+
+    await expectApiError(examService.getStudentExamDetail(exam.id, student.id), 403, /เลยเวลา/);
+  });
+
+  it('ห้องหนึ่งยังไม่ถึงเวลา อีกห้องเลยเวลา → 403 ยังไม่ถึงเวลา', async () => {
+    const { teacher, exam, student } = await setup();
+    const otherClassroom = await createClassroom(teacher, { name: 'ห้องที่สอง' });
+    await enroll(student, otherClassroom);
+    const otherAssignment = await assignClassroom(exam, otherClassroom);
+
+    await prisma.examAssignment.updateMany({
+      where: { examId: exam.id, id: { not: otherAssignment.id } },
+      data: { availableFrom: null, availableTo: new Date(Date.now() - 60_000) },
+    });
+    await prisma.examAssignment.update({
+      where: { id: otherAssignment.id },
+      data: { availableFrom: new Date(Date.now() + 3_600_000), availableTo: null },
+    });
+
+    await expectApiError(examService.getStudentExamDetail(exam.id, student.id), 403, /ยังไม่ถึงเวลา/);
+  });
+
   it('จำกัด IP: เครื่องนอกช่วง → 403, ในช่วง → ผ่าน', async () => {
     const { exam, student, teacher } = await setup();
     await prisma.exam.update({ where: { id: exam.id }, data: { allowedIpRanges: ['203.0.113.0/24'] } });
