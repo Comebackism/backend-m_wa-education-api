@@ -1,7 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../lib/errors.js';
 import { getOwnedExam, getOwnedSubmission, actorId, isAdminActor } from '../lib/access.js';
-import { recalculateSubmission, round2 } from '../lib/grading.js';
+import { recalculateExamSubmissions, recalculateSubmission, round2 } from '../lib/grading.js';
 import { serializeTeacherSubmission, toNumber } from '../lib/serialize.js';
 import { toCsv } from '../lib/csv.js';
 import { emitToUser, emitToUsers } from '../realtime/emit.js';
@@ -167,19 +167,22 @@ export async function releaseSubmission(teacherId, submissionId) {
 export async function releaseExamResults(teacherId, examId) {
   await getOwnedExam(teacherId, examId);
 
-  const candidates = await prisma.submission.findMany({
-    where: { examId, status: { in: ['SUBMITTED', 'GRADED'] } },
-    select: { id: true, studentId: true, answers: { select: { isCorrect: true } } },
-  });
+  // หาใบที่ "ตรวจครบ" ด้วย 1 query — ไม่ดึงคำตอบทุกแถวเข้ามาใน Node
+  const candidates = await prisma.$queryRaw`
+    SELECT s."id", s."studentId",
+           EXISTS (
+             SELECT 1 FROM "answers" AS a
+             WHERE a."submissionId" = s."id" AND a."isCorrect" IS NULL
+           ) AS "hasUngraded"
+    FROM "submissions" AS s
+    WHERE s."examId" = ${examId}::uuid
+      AND s."status" IN ('SUBMITTED'::"SubmissionStatus", 'GRADED'::"SubmissionStatus")
+  `;
 
-  const ready = candidates.filter((submission) =>
-    submission.answers.every((answer) => answer.isCorrect !== null),
-  );
+  const ready = candidates.filter((submission) => !submission.hasUngraded);
   const skipped = candidates.length - ready.length;
 
-  for (const submission of ready) {
-    await recalculateSubmission(submission.id);
-  }
+  await recalculateExamSubmissions(examId, { submissionIds: ready.map((submission) => submission.id) });
 
   const result = await prisma.submission.updateMany({
     where: { id: { in: ready.map((submission) => submission.id) } },

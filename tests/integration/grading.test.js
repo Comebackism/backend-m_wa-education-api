@@ -251,6 +251,41 @@ describe('releaseExamResults', () => {
     const pending = await prisma.submission.findUnique({ where: { id: startedB.id } });
     assert.equal(pending.status, 'SUBMITTED');
   });
+
+  it('ยังไม่มีใครตรวจครบ → ปล่อย 0 คน ข้ามทั้งหมด', async () => {
+    const { teacher, exam } = await setupSubmitted();
+
+    const result = await gradingService.releaseExamResults(teacher, exam.id);
+    assert.equal(result.released, 0);
+    assert.equal(result.skipped, 1);
+    assert.match(result.message, /ข้าม 1 คน/);
+  });
+
+  it('ยังไม่มีใบส่งเลย → ปล่อย 0 คน ไม่มีอะไรข้าม', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const { exam } = await createPublishedExam(teacher, classroom);
+
+    const result = await gradingService.releaseExamResults(teacher, exam.id);
+    assert.equal(result.released, 0);
+    assert.equal(result.skipped, 0);
+    assert.equal(result.message, 'ปล่อยผลแล้ว 0 คน');
+  });
+
+  it('ใบที่เริ่มทำแต่ยังไม่ส่ง (IN_PROGRESS) ไม่อยู่ในรายการ', async () => {
+    const { teacher, exam, student } = await setupSubmitted();
+    const other = await createStudent({ fullName: 'ยังทำอยู่' });
+    await createSubmission(exam, other, { status: 'IN_PROGRESS' });
+
+    const result = await gradingService.releaseExamResults(teacher, exam.id);
+    assert.equal(result.released, 0);
+    assert.equal(result.skipped, 1);
+
+    const stored = await prisma.submission.findFirst({
+      where: { examId: exam.id, studentId: student.id },
+    });
+    assert.equal(stored.status, 'SUBMITTED');
+  });
 });
 
 describe('getExamStats', () => {
