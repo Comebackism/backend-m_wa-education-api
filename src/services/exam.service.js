@@ -549,6 +549,7 @@ export async function listStudentExams(studentId, { page, limit } = {}) {
 
 /**
  * รายละเอียดข้อสอบสำหรับนักเรียน — "ไม่รั่ว": ไม่มีเฉลย/คำอธิบาย/คะแนนของข้อ
+ * (สิทธิ์/ช่วงเวลาสอบตรวจใน getExamForStudent แล้ว จึงไม่ต้องดึง assignments/enrollments ซ้ำ)
  */
 export async function getStudentExamDetail(examId, studentId, { clientIp } = {}) {
   const exam = await getExamForStudent(
@@ -564,7 +565,6 @@ export async function getStudentExamDetail(examId, studentId, { clientIp } = {})
           },
         },
       },
-      assignments: { include: { classroom: { include: { enrollments: { select: { studentId: true } } } } } },
     },
     { clientIp },
   );
