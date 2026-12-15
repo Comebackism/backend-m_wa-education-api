@@ -220,52 +220,69 @@ export async function getExamStats(teacherId, examId) {
     cutoffs: { orderBy: { minPercent: 'desc' } },
   });
 
-  const submissions = await prisma.submission.findMany({
-    where: { examId },
-    select: {
-      status: true,
-      totalScore: true,
-      percent: true,
-      grade: true,
-      answers: {
-        select: { questionId: true, choiceId: true, textAnswer: true, isCorrect: true, awardedPoints: true },
-      },
-    },
-  });
+  // รวมสถิติใน DB ทั้งหมด — ไม่โหลด submission/answer ทุกแถวเข้ามาใน Node
+  const [statusRows, needsGradingRow, scoreRow, gradeRows, questionRows] = await Promise.all([
+    prisma.$queryRaw`
+      SELECT s."status", COUNT(*)::int AS "count"
+      FROM "submissions" AS s
+      WHERE s."examId" = ${examId}::uuid
+      GROUP BY s."status"
+    `,
+    prisma.$queryRaw`
+      SELECT COUNT(*)::int AS "count"
+      FROM "submissions" AS s
+      WHERE s."examId" = ${examId}::uuid
+        AND s."status" = 'SUBMITTED'::"SubmissionStatus"
+        AND EXISTS (
+          SELECT 1 FROM "answers" AS a
+          WHERE a."submissionId" = s."id" AND a."isCorrect" IS NULL
+        )
+    `,
+    prisma.$queryRaw`
+      SELECT COUNT(*)::int AS "scoredCount",
+             COALESCE(AVG(s."totalScore"), 0)::float8 AS "averageTotal",
+             COALESCE(AVG(s."percent"), 0)::float8 AS "averagePercent",
+             COALESCE(MAX(s."totalScore"), 0)::float8 AS "highest",
+             COALESCE(MIN(s."totalScore"), 0)::float8 AS "lowest"
+      FROM "submissions" AS s
+      WHERE s."examId" = ${examId}::uuid
+        AND s."status" IN ('GRADED'::"SubmissionStatus", 'RELEASED'::"SubmissionStatus")
+    `,
+    prisma.$queryRaw`
+      SELECT s."grade", COUNT(*)::int AS "count"
+      FROM "submissions" AS s
+      WHERE s."examId" = ${examId}::uuid
+        AND s."status" IN ('GRADED'::"SubmissionStatus", 'RELEASED'::"SubmissionStatus")
+        AND s."grade" IS NOT NULL
+      GROUP BY s."grade"
+    `,
+    prisma.$queryRaw`
+      SELECT a."questionId",
+             (COUNT(*) FILTER (
+               WHERE a."choiceId" IS NOT NULL
+                  OR (a."textAnswer" IS NOT NULL AND a."textAnswer" <> '')
+             ))::int AS "answeredCount",
+             (COUNT(*) FILTER (WHERE a."isCorrect" IS NOT NULL))::int AS "gradedCount",
+             (COUNT(*) FILTER (WHERE a."isCorrect" = true))::int AS "correctCount",
+             COALESCE(SUM(CASE WHEN a."awardedPoints" IS NOT NULL THEN a."awardedPoints" ELSE 0 END), 0)::float8
+               AS "awardedSum"
+      FROM "answers" AS a
+      JOIN "submissions" AS s ON s."id" = a."submissionId"
+      WHERE s."examId" = ${examId}::uuid
+      GROUP BY a."questionId"
+    `,
+  ]);
 
   const counts = { IN_PROGRESS: 0, SUBMITTED: 0, GRADED: 0, RELEASED: 0 };
-  let needsGrading = 0;
-
-  // สะสมต่อข้อ ไว้คำนวณอัตราตอบถูก
-  const perQuestion = new Map(
-    exam.questions.map((question) => [question.id, { answered: 0, graded: 0, correct: 0, awarded: 0 }]),
-  );
-
-  const scored = [];
-  for (const submission of submissions) {
-    counts[submission.status] = (counts[submission.status] ?? 0) + 1;
-
-    const ungraded = submission.answers.filter((answer) => answer.isCorrect === null).length;
-    if (submission.status === 'SUBMITTED' && ungraded > 0) needsGrading += 1;
-
-    // นับคะแนนเฉพาะใบที่ตรวจครบแล้ว (ไม่เอาคะแนนบางส่วนของใบที่ยังตรวจไม่ครบมาปน)
-    if (submission.status === 'GRADED' || submission.status === 'RELEASED') scored.push(submission);
-
-    for (const answer of submission.answers) {
-      const bucket = perQuestion.get(answer.questionId);
-      if (!bucket) continue;
-      const hasAnswer = answer.choiceId !== null || (answer.textAnswer !== null && answer.textAnswer !== '');
-      if (hasAnswer) bucket.answered += 1;
-      if (answer.isCorrect !== null) bucket.graded += 1;
-      if (answer.isCorrect === true) bucket.correct += 1;
-      if (answer.awardedPoints !== null) bucket.awarded += toNumber(answer.awardedPoints);
-    }
+  let totalSubmissions = 0;
+  for (const row of statusRows) {
+    counts[row.status] = row.count;
+    totalSubmissions += row.count;
   }
-
-  const mean = (list) =>
-    list.length ? round2(list.reduce((sum, value) => sum + value, 0) / list.length) : 0;
-  const totalScores = scored.map((submission) => toNumber(submission.totalScore));
-  const percents = scored.map((submission) => toNumber(submission.percent));
+  const needsGrading = needsGradingRow[0].count;
+  const scores = scoreRow[0];
+  const gradeCounts = new Map(gradeRows.map((row) => [row.grade, row.count]));
+  const questionStats = new Map(questionRows.map((row) => [row.questionId, row]));
 
   return {
     exam: {
@@ -275,7 +292,7 @@ export async function getExamStats(teacherId, examId) {
       totalsPoints: toNumber(exam.totalsPoints),
     },
     summary: {
-      submissions: submissions.length,
+      submissions: totalSubmissions,
       inProgress: counts.IN_PROGRESS,
       submitted: counts.SUBMITTED,
       graded: counts.GRADED,
@@ -284,30 +301,32 @@ export async function getExamStats(teacherId, examId) {
       pendingRelease: counts.GRADED, /// ตรวจครบแล้ว รอครูปล่อยผล
     },
     scores: {
-      scoredCount: scored.length,
-      averageTotal: mean(totalScores),
-      averagePercent: mean(percents),
-      highest: totalScores.length ? round2(Math.max(...totalScores)) : 0,
-      lowest: totalScores.length ? round2(Math.min(...totalScores)) : 0,
+      scoredCount: scores.scoredCount,
+      averageTotal: round2(Number(scores.averageTotal)),
+      averagePercent: round2(Number(scores.averagePercent)),
+      highest: round2(Number(scores.highest)),
+      lowest: round2(Number(scores.lowest)),
     },
     gradeDistribution: exam.cutoffs.map((cutoff) => ({
       grade: cutoff.grade,
       minPercent: toNumber(cutoff.minPercent),
-      count: scored.filter((submission) => submission.grade === cutoff.grade).length,
+      count: gradeCounts.get(cutoff.grade) ?? 0,
     })),
     questions: exam.questions.map((question) => {
-      const bucket = perQuestion.get(question.id);
+      const stats = questionStats.get(question.id);
+      const gradedCount = stats?.gradedCount ?? 0;
+      const correctCount = stats?.correctCount ?? 0;
       return {
         questionId: question.id,
         order: question.order,
         type: question.type,
         prompt: question.prompt,
         points: toNumber(question.points),
-        answeredCount: bucket.answered,
-        gradedCount: bucket.graded,
-        correctCount: bucket.correct,
-        correctRate: bucket.graded > 0 ? round2((bucket.correct / bucket.graded) * 100) : null,
-        averageAwardedPoints: bucket.graded > 0 ? round2(bucket.awarded / bucket.graded) : null,
+        answeredCount: stats?.answeredCount ?? 0,
+        gradedCount,
+        correctCount,
+        correctRate: gradedCount > 0 ? round2((correctCount / gradedCount) * 100) : null,
+        averageAwardedPoints: gradedCount > 0 ? round2(Number(stats.awardedSum) / gradedCount) : null,
       };
     }),
   };

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { disconnectDatabase, prisma, resetDatabase } from '../helpers/db.js';
 import {
   addChoiceQuestion,
+  addTextQuestion,
   createClassroom,
   createExam,
   createPublishedExam,
@@ -329,6 +330,101 @@ describe('getExamStats', () => {
     assert.equal(stats.summary.inProgress, 1);
     assert.equal(stats.questions.length, 2);
     assert.equal(stats.scores.highest, 0);
+  });
+
+  it('สรุปคะแนนสูงสุด/ต่ำสุด/เฉลี่ย และข้อที่ยังไม่มีใครตอบ', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const { exam, mc, text } = await createPublishedExam(teacher, classroom);
+    const extra = await addTextQuestion(exam, { points: 1, order: 3 });
+
+    // A: 4/4 = 100% → A
+    const a = await createStudent({ fullName: 'คนที่หนึ่ง' });
+    await enroll(a, classroom);
+    const submissionA = await createSubmission(exam, a, {
+      status: 'GRADED',
+      submittedAt: new Date(),
+      autoScore: 2,
+      manualScore: 2,
+      totalScore: 4,
+      percent: 100,
+      grade: 'A',
+    });
+    await prisma.answer.createMany({
+      data: [
+        {
+          submissionId: submissionA.id,
+          questionId: mc.id,
+          choiceId: mc.choices[0].id,
+          isCorrect: true,
+          autoGraded: true,
+          awardedPoints: 2,
+        },
+        {
+          submissionId: submissionA.id,
+          questionId: text.id,
+          textAnswer: 'ตอบถูก',
+          isCorrect: true,
+          autoGraded: false,
+          awardedPoints: 2,
+        },
+      ],
+    });
+
+    // B: 2/4 = 50% → D (ปล่อยผลแล้ว)
+    const b = await createStudent({ fullName: 'คนที่สอง' });
+    await enroll(b, classroom);
+    const submissionB = await createSubmission(exam, b, {
+      status: 'RELEASED',
+      submittedAt: new Date(),
+      releasedAt: new Date(),
+      autoScore: 2,
+      manualScore: 0,
+      totalScore: 2,
+      percent: 50,
+      grade: 'D',
+    });
+    await prisma.answer.createMany({
+      data: [
+        {
+          submissionId: submissionB.id,
+          questionId: mc.id,
+          choiceId: mc.choices[0].id,
+          isCorrect: true,
+          autoGraded: true,
+          awardedPoints: 2,
+        },
+        {
+          submissionId: submissionB.id,
+          questionId: text.id,
+          textAnswer: 'ตอบผิด',
+          isCorrect: false,
+          autoGraded: false,
+          awardedPoints: 0,
+        },
+      ],
+    });
+
+    const stats = await gradingService.getExamStats(teacher, exam.id);
+
+    assert.equal(stats.summary.submissions, 2);
+    assert.equal(stats.summary.graded, 1);
+    assert.equal(stats.summary.released, 1);
+    assert.equal(stats.scores.scoredCount, 2);
+    assert.equal(stats.scores.highest, 4);
+    assert.equal(stats.scores.lowest, 2);
+    assert.equal(stats.scores.averageTotal, 3);
+    assert.equal(stats.scores.averagePercent, 75);
+
+    assert.equal(stats.gradeDistribution.find((row) => row.grade === 'A').count, 1);
+    assert.equal(stats.gradeDistribution.find((row) => row.grade === 'D').count, 1);
+    assert.equal(stats.gradeDistribution.find((row) => row.grade === 'C').count, 0);
+
+    const unanswered = stats.questions.find((question) => question.questionId === extra.id);
+    assert.equal(unanswered.answeredCount, 0);
+    assert.equal(unanswered.gradedCount, 0);
+    assert.equal(unanswered.correctRate, null);
+    assert.equal(unanswered.averageAwardedPoints, null);
   });
 });
 
