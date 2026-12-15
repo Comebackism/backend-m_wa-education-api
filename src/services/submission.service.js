@@ -179,21 +179,44 @@ export async function submitSubmission(submissionId, studentId, { displayMode } 
     const answerMap = new Map(savedAnswers.map((answer) => [answer.questionId, answer]));
 
     // สร้าง Answer ครบทุกข้อ (ข้อที่ไม่ได้ตอบก็ให้มี record → ครูเห็นว่าเว้นว่าง)
-    for (const question of exam.questions) {
+    // upsert ทั้งชุดใน 1 statement — ใบที่มีอยู่แล้วอัปเดตแค่ผลตรวจอัตโนมัติ
+    // (choiceId/textAnswer เดิมของนักเรียนต้องคงไว้)
+    const rows = exam.questions.map((question) => {
       const answer = answerMap.get(question.id) ?? { choiceId: null, textAnswer: null };
       const auto = autoGradeAnswer(question, answer);
-      await tx.answer.upsert({
-        where: { submissionId_questionId: { submissionId, questionId: question.id } },
-        create: {
-          submissionId,
-          questionId: question.id,
-          choiceId: answer.choiceId ?? null,
-          textAnswer: answer.textAnswer ?? null,
-          ...auto,
-        },
-        update: { ...auto },
-      });
-    }
+      return {
+        id: randomUUID(),
+        submissionId,
+        questionId: question.id,
+        choiceId: answer.choiceId ?? null,
+        textAnswer: answer.textAnswer ?? null,
+        isCorrect: auto.isCorrect,
+        autoGraded: auto.autoGraded,
+        awardedPoints: auto.awardedPoints,
+      };
+    });
+
+    await tx.$executeRaw`
+      INSERT INTO "answers" ("id", "submissionId", "questionId", "choiceId", "textAnswer",
+                             "isCorrect", "autoGraded", "awardedPoints", "updatedAt")
+      SELECT v."id", v."submissionId", v."questionId", v."choiceId", v."textAnswer",
+             v."isCorrect", v."autoGraded", v."awardedPoints", (NOW() AT TIME ZONE 'UTC')
+      FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS v(
+        id uuid,
+        "submissionId" uuid,
+        "questionId" uuid,
+        "choiceId" uuid,
+        "textAnswer" text,
+        "isCorrect" boolean,
+        "autoGraded" boolean,
+        "awardedPoints" numeric
+      )
+      ON CONFLICT ("submissionId", "questionId") DO UPDATE
+      SET "isCorrect" = EXCLUDED."isCorrect",
+          "autoGraded" = EXCLUDED."autoGraded",
+          "awardedPoints" = EXCLUDED."awardedPoints",
+          "updatedAt" = (NOW() AT TIME ZONE 'UTC')
+    `;
 
     await tx.submission.update({
       where: { id: submissionId },

@@ -273,6 +273,40 @@ describe('submitSubmission', () => {
     assert.equal(answers.find((answer) => answer.isCorrect === null) !== undefined, true);
   });
 
+  it('ส่งโดยไม่ตอบอะไรเลย → มี record ครบทุกข้อ (ปรนัยตัดสินผิด, อัตนัยรอตรวจ)', async () => {
+    const { student, exam } = await setup();
+    const submission = await submissionService.startSubmission(exam.id, student.id);
+
+    await submissionService.submitSubmission(submission.id, student.id);
+
+    const answers = await prisma.answer.findMany({ where: { submissionId: submission.id } });
+    assert.equal(answers.length, 2);
+
+    const mcAnswer = answers.find((answer) => answer.autoGraded === true);
+    assert.equal(mcAnswer.isCorrect, false);
+    assert.equal(Number(mcAnswer.awardedPoints), 0);
+
+    const textAnswer = answers.find((answer) => answer.autoGraded === false);
+    assert.equal(textAnswer.isCorrect, null);
+    assert.equal(textAnswer.awardedPoints, null);
+  });
+
+  it('คำตอบอัตนัยที่บันทึกไว้ยังอยู่หลังส่ง (ไม่ถูกเขียนทับ)', async () => {
+    const { student, exam, text } = await setup();
+    const submission = await submissionService.startSubmission(exam.id, student.id);
+    await submissionService.saveAnswers(submission.id, student.id, [
+      { questionId: text.id, textAnswer: 'คำตอบเดิมของฉัน' },
+    ]);
+
+    await submissionService.submitSubmission(submission.id, student.id);
+
+    const stored = await prisma.answer.findFirst({
+      where: { submissionId: submission.id, questionId: text.id },
+    });
+    assert.equal(stored.textAnswer, 'คำตอบเดิมของฉัน');
+    assert.equal(stored.isCorrect, null);
+  });
+
   it('ตอบผิดปรนัย → 0 คะแนน', async () => {
     const { student, exam, mc } = await setup();
     const submission = await submissionService.startSubmission(exam.id, student.id);
