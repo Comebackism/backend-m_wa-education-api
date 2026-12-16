@@ -39,7 +39,7 @@ erDiagram
         string email UK "User login email"
         string password_hash "Bcrypt hashed password"
         string full_name "Display name"
-        enum role "TEACHER or STUDENT"
+        enum role "TEACHER, STUDENT, or ADMIN"
         string student_code UK "Optional student ID"
         boolean is_active "Account status"
         timestamp created_at "Created timestamp"
@@ -70,7 +70,7 @@ erDiagram
         uuid id PK "Primary Key"
         string name "Classroom name (e.g. ม.4/1)"
         string join_code UK "Unique code for students to join"
-        uuid course_id FK "References COURSES"
+        uuid course_id FK "References COURSES (nullable)"
         uuid teacher_id FK "References USERS(TEACHER)"
         timestamp created_at "Created timestamp"
         timestamp updated_at "Updated timestamp"
@@ -94,7 +94,7 @@ erDiagram
         string[] allowed_ip_ranges "Allowed client IPs/CIDRs (empty = any)"
         enum default_display_mode "SINGLE_PAGE or PAGINATED"
         int questions_per_page "Default items per page"
-        decimal total_points "Calculated sum of question points"
+        decimal totals_points "totalsPoints — Calculated sum of question points"
         timestamp created_at "Created timestamp"
         timestamp updated_at "Updated timestamp"
     }
@@ -183,13 +183,13 @@ erDiagram
 - **email** (`VARCHAR(255)`, UNIQUE, NOT NULL): อีเมลที่ใช้เข้าสู่ระบบ
 - **password_hash** (`VARCHAR(255)`, NOT NULL): รหัสผ่านที่เข้ารหัสด้วย bcrypt
 - **full_name** (`VARCHAR(150)`, NOT NULL): ชื่อ-นามสกุล
-- **role** (`ENUM('TEACHER', 'STUDENT')`, NOT NULL): บทบาทของผู้ใช้งาน
+- **role** (`ENUM('TEACHER', 'STUDENT', 'ADMIN')`, NOT NULL): บทบาทของผู้ใช้งาน (`ADMIN` เข้าได้ทั้งฝั่งครูและนักเรียน)
 - **student_code** (`VARCHAR(50)`, UNIQUE, NULLABLE): รหัสนักเรียน (กำหนดโดยครู หรือระบุตอนสมัคร)
 - **is_active** (`BOOLEAN`, DEFAULT `true`): สถานะการเปิดใช้งานบัญชี
 
 ### 2.2 ตาราง `courses` & `classrooms` & `enrollments` (รายวิชาและห้องเรียน)
 - **courses**: รายวิชาหลักที่ครูเป็นผู้สอน (เช่น รหัส MATH-M4 วิชาคณิตศาสตร์ ม.4)
-- **classrooms**: ห้องเรียนย่อยภายใต้รายวิชา (เช่น ห้อง ม.4/1, ม.4/2) มี `join_code` ให้นักเรียนกรอกเพื่อเข้าห้อง หรือครูใช้ปุ่ม **"+" เพิ่มนักเรียน** เข้าห้องได้โดยตรง
+- **classrooms**: ห้องเรียนย่อยภายใต้รายวิชา (เช่น ห้อง ม.4/1, ม.4/2; `course_id` เป็น NULL ได้เมื่อยังไม่ผูกกับรายวิชา) มี `join_code` ให้นักเรียนกรอกเพื่อเข้าห้อง หรือครูใช้ปุ่ม **"+" เพิ่มนักเรียน** เข้าห้องได้โดยตรง
 - **enrollments**: ความสัมพันธ์ N:M ระหว่างนักเรียนกับห้องเรียน พร้อม constraint `UNIQUE(classroom_id, student_id)` เพื่อป้องกันการลงทะเบียนซ้ำ
 
 ### 2.3 ตาราง `exams` & `exam_assignments` (ชุดข้อสอบและการมอบหมาย)

@@ -8,8 +8,8 @@
 
 | เอกสาร | รายละเอียด | รูปแบบไดอะแกรม | ลิงก์ไฟล์ |
 | :--- | :--- | :--- | :--- |
-| **1. ER Diagram & Data Dictionary** | แผนผังฐานข้อมูลความสัมพันธ์ระดับเอนทิตี (PostgreSQL + Prisma) พร้อมคำอธิบายตาราง ฟิลด์ และ Security Constraints | `erDiagram` | [ER_DIAGRAM.md](file:///D:/backend-m_wa-education-api/diagrams/ER_DIAGRAM.md) |
-| **2. System Flowcharts** | ผังกระบวนการทำงานทุกส่วนของระบบ (Auth, Exam Authoring, Exam Taking, Auto/Manual Grading, Result Release) | `flowchart TD` & `sequenceDiagram` | [FLOWCHART.md](file:///D:/backend-m_wa-education-api/diagrams/FLOWCHART.md) |
+| **1. ER Diagram & Data Dictionary** | แผนผังฐานข้อมูลความสัมพันธ์ระดับเอนทิตี (PostgreSQL + Prisma) พร้อมคำอธิบายตาราง ฟิลด์ และ Security Constraints | `erDiagram` | [ER_DIAGRAM.md](ER_DIAGRAM.md) |
+| **2. System Flowcharts** | ผังกระบวนการทำงานทุกส่วนของระบบ (Auth, Exam Authoring, Exam Taking, Auto/Manual Grading, Result Release) | `flowchart TD` & `sequenceDiagram` | [FLOWCHART.md](FLOWCHART.md) |
 
 ---
 

@@ -111,4 +111,58 @@ test.describe('การยืนยันตัวตน', () => {
 
     expect(response.status()).toBe(403);
   });
+
+  test('PATCH /api/auth/password เปลี่ยนรหัสผ่านสำเร็จและเพิกถอน refresh token เดิม', async ({ request }) => {
+    const email = 'change-pass@test.local';
+    const register = await request.post('/api/auth/teacher/register', {
+      data: { email, password: PASSWORD, fullName: 'ครูเปลี่ยนรหัส' },
+    });
+    expect(register.status()).toBe(201);
+    const { accessToken, refreshToken: oldRefresh } = await register.json();
+
+    const newPassword = 'NewPassword456!';
+    const changed = await request.patch('/api/auth/password', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      data: { currentPassword: PASSWORD, newPassword },
+    });
+    expect(changed.status()).toBe(200);
+    const body = await changed.json();
+    expect(typeof body.accessToken).toBe('string');
+    expect(typeof body.refreshToken).toBe('string');
+    expect(body.refreshToken).not.toBe(oldRefresh);
+
+    // refresh token เก่าถูกเพิกถอน
+    const oldRefreshRes = await request.post('/api/auth/refresh', { data: { refreshToken: oldRefresh } });
+    expect(oldRefreshRes.status()).toBe(401);
+
+    // รหัสเดิมเข้าไม่ได้ รหัสใหม่เข้าได้
+    const oldLogin = await request.post('/api/auth/login', {
+      data: { email, password: PASSWORD, role: 'TEACHER' },
+    });
+    expect(oldLogin.status()).toBe(401);
+
+    const newLogin = await request.post('/api/auth/login', {
+      data: { email, password: newPassword, role: 'TEACHER' },
+    });
+    expect(newLogin.status()).toBe(200);
+  });
+
+  test('PATCH /api/auth/password รหัสผ่านปัจจุบันผิดหรือซ้ำของเดิม → 400', async ({ request }) => {
+    const register = await request.post('/api/auth/teacher/register', {
+      data: { email: 'bad-pass-change@test.local', password: PASSWORD, fullName: 'ครูพาส' },
+    });
+    const { accessToken } = await register.json();
+
+    const wrongCurrent = await request.patch('/api/auth/password', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      data: { currentPassword: 'WrongPassword1!', newPassword: 'NewPassword456!' },
+    });
+    expect(wrongCurrent.status()).toBe(400);
+
+    const samePassword = await request.patch('/api/auth/password', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      data: { currentPassword: PASSWORD, newPassword: PASSWORD },
+    });
+    expect(samePassword.status()).toBe(400);
+  });
 });

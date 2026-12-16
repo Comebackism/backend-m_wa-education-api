@@ -108,7 +108,7 @@ flowchart TD
 
     S6 --> S7{"หมดเวลา หรือ กดยืนยันส่งข้อสอบ?"}
     S7 -- ยังไม่ส่ง --> S6
-    S7 -- ยืนยันส่ง --> S8["ส่งกระดาษคำตอบเข้าสู่ระบบ (POST /api/submissions/:id/submit)"]
+    S7 -- ยืนยันส่ง --> S8["ส่งกระดาษคำตอบเข้าสู่ระบบ (POST /api/my/submissions/:submissionId/submit)"]
     
     S8 --> S9["สถานะเปลี่ยนเป็น 'ส่งแล้ว รอตรวจ' (SUBMITTED)"]
     S9 --> S10["แสดงหน้าสรุปการส่งข้อสอบ<br/>🔒 ซ่อนคะแนนและเฉลยทั้งหมดจนกว่าครูจะปล่อยผล"]
@@ -169,28 +169,28 @@ sequenceDiagram
 
     Note over S, DB: 1. ช่วงสอบและหลังส่งข้อสอบทันที (Status: SUBMITTED)
     S->>FE: ส่งกระดาษคำตอบ
-    FE->>API: POST /api/submissions/:id/submit
+    FE->>API: POST /api/my/submissions/:submissionId/submit
     API->>DB: บันทึกคำตอบ + Auto-grade ปรนัย + ตั้งสถานะ SUBMITTED
     API-->>FE: ส่งสถานะ "ส่งแล้ว รอตรวจ" (ไม่ส่งคะแนน ไม่ส่งเฉลย)
     FE-->>S: แสดงข้อความ "ส่งข้อสอบเรียบร้อยแล้ว รอผลตรวจจากครู"
 
     opt กรณีนักเรียนแอบยิง API ขอดูผลก่อนเวลา
-        S->>API: GET /api/submissions/:id/results
+        S->>API: GET /api/my/results/:submissionId
         API->>DB: ตรวจสอบ status ของ submission
         DB-->>API: status == "SUBMITTED" หรือ "GRADED" (ยังไม่ใช่ RELEASED)
         API-->>S: 403 Forbidden ("ผลสอบยังไม่ได้รับการเผยแพร่")
     end
 
     Note over T, DB: 2. ช่วงครูตรวจและกดปล่อยผล
-    T->>API: POST /api/submissions/:id/grade (ตรวจอัตนัย + ใส่หมายเหตุ)
+    T->>API: PATCH /api/grading/answers/:answerId (ตรวจอัตนัย + ใส่หมายเหตุ)
     API->>DB: บันทึกคะแนนและคำอธิบายรายข้อ
-    T->>API: POST /api/exams/:examId/release-results (กดปุ่ม "ส่งผลไปให้นักเรียน")
+    T->>API: POST /api/grading/exams/:examId/release (กดปุ่ม "ส่งผลไปให้นักเรียน")
     API->>DB: UPDATE submissions SET status = 'RELEASED', released_at = NOW()
     API-->>T: 200 OK ("ส่งผลสอบให้นักเรียนเรียบร้อยแล้ว")
 
     Note over S, DB: 3. ช่วงนักเรียนดูผลหลังปล่อยผลแล้ว (Status: RELEASED)
     S->>FE: กดดูผลคะแนนสอบ
-    FE->>API: GET /api/submissions/:id/results
+    FE->>API: GET /api/my/results/:submissionId
     API->>DB: ตรวจสอบ status
     DB-->>API: status == "RELEASED"
     API->>DB: ดึงคะแนนรวม, เกรด, เฉลยคำตอบ, คะแนนรายข้อ, และหมายเหตุของครู

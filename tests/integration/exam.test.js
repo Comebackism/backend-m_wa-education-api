@@ -18,6 +18,7 @@ import {
 import { expectApiError } from '../helpers/api-error.js';
 import { toCsvRows } from '../helpers/csv.js';
 import { QUESTION_IMPORT_HEADERS } from '../../src/lib/questionImport.js';
+import { recalculateExamTotals } from '../../src/lib/grading.js';
 import * as examService from '../../src/services/exam.service.js';
 
 /** เทสต์ exam service กับฐานข้อมูลจริง: CRUD, ข้อคำถาม, นำเข้าไฟล์, เกณฑ์เกรด, เผยแพร่, ฝั่งนักเรียน */
@@ -300,12 +301,12 @@ describe('ข้อคำถาม (addQuestion / update / delete / reorder)', (
     await expectApiError(examService.deleteQuestion(teacher, exam.id, missing), 404, /ไม่พบข้อสอบข้อนี้/);
   });
 
-  it('เพิ่มข้อแล้วคิดคะแนนใบที่ส่งแล้วใหม่ด้วย (recalculateExamTotals)', async () => {
+  it('ชุดข้อสอบที่เปิด/ปิดแล้วแก้คำถามไม่ได้ (409) และ recalculateExamTotals คิดคะแนนใบที่ส่งแล้วใหม่', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
     const student = await createStudent();
     await enroll(student, classroom);
-    const { exam, mc } = await createPublishedExam(teacher, classroom);
+    const { exam, mc, text } = await createPublishedExam(teacher, classroom);
 
     // ใบที่ส่งแล้ว ตอบปรนัยถูก 2 คะแนน
     const submission = await prisma.submission.create({
@@ -322,8 +323,18 @@ describe('ข้อคำถาม (addQuestion / update / delete / reorder)', (
       },
     });
 
-    // เพิ่มข้อใหม่ 3 คะแนน → คะแนนเต็มกลายเป็น 7 และใบเดิมถูกคำนวณใหม่ (2/7)
-    await examService.addQuestion(teacher, exam.id, { type: 'SHORT_ANSWER', prompt: 'ใหม่', points: 3 });
+    // ข้อสอบสถานะ PUBLISHED ห้ามเพิ่ม/แก้/ลบ/จัดลำดับคำถามผ่าน service
+    await expectApiError(
+      examService.addQuestion(teacher, exam.id, { type: 'SHORT_ANSWER', prompt: 'ใหม่', points: 3 }),
+      409,
+    );
+    await expectApiError(examService.updateQuestion(teacher, exam.id, text.id, { points: 5 }), 409);
+    await expectApiError(examService.deleteQuestion(teacher, exam.id, text.id), 409);
+    await expectApiError(examService.reorderQuestions(teacher, exam.id, [{ id: mc.id, order: 2 }]), 409);
+
+    // คำนวณคะแนนเต็มใหม่ (เมื่อมีข้อ 3 คะแนนเพิ่มเข้ามา) → คะแนนเต็ม 7 และใบเดิมถูกคำนวณใหม่ (2/7)
+    await addTextQuestion(exam, { points: 3, order: 3 });
+    await recalculateExamTotals(exam.id);
 
     const stored = await prisma.submission.findUnique({ where: { id: submission.id } });
     assert.equal(Number(stored.totalScore), 2);

@@ -367,7 +367,9 @@ cp .env.example .env
 | `DOCS_ENABLED` | (ไม่ตั้งค่า) | | เปิด/ปิด Swagger UI — ไม่ตั้งค่า = เปิดใน dev/test, ปิดใน production (ถ้าใส่ใน `.env` ต้องเป็น `true`/`false` เท่านั้น ค่าว่างจะทำให้ config ไม่ผ่าน) |
 | `LOGIN_RATE_LIMIT_MAX` | `10` | | เพดานล็อกอินต่อ 15 นาที/ต่อ IP **เฉพาะ dev/test** (production ตรึง 10 ไว้ในโค้ด) |
 | `REGISTER_RATE_LIMIT_MAX` | `20` | | เพดานสมัครสมาชิกต่อ 1 ชั่วโมง/ต่อ IP **เฉพาะ dev/test** (production ตรึง 20) |
+| `CHANGE_PASSWORD_RATE_LIMIT_MAX` | `10` | | เพดานเปลี่ยนรหัสผ่านต่อ 15 นาที **เฉพาะ dev/test** (production ตรึง 10) |
 | `RATE_LIMIT_DISABLED` | (ไม่ตั้งค่า) | | `true` = ปิด rate limit ทั้งหมด (ใช้ได้เฉพาะเมื่อ `NODE_ENV` ไม่ใช่ `production`) |
+| `TEST_DATABASE_URL` | (ไม่ตั้งค่า) | | connection string ของ DB เทสต์ (ต้องลงท้าย `_test`; ค่าเริ่มต้นใช้ `localhost:5432`) |
 
 ```env
 NODE_ENV=development
@@ -440,11 +442,17 @@ curl http://localhost:4000/health
 | `npm run reset` | `prisma migrate reset --force` — ลบ DB, migrate ใหม่, seed ใหม่ (**ข้อมูลหายทั้งหมด**) |
 | `npm run test:realtime` | Smoke test ชั้น realtime (ต้องมีเซิร์ฟเวอร์รันค้างไว้ + seed แล้ว) |
 | `npm run test:db` | เตรียมฐานข้อมูลเทสต์ (สร้างถ้ายังไม่มี + `prisma migrate deploy`) — ใช้ใน CI |
-| `npm run test:unit` | Unit test (ไม่แตะฐานข้อมูล) |
+| `npm run lint` | ตรวจโค้ดด้วย ESLint |
+| `npm run lint:fix` | แก้ปัญหา ESLint อัตโนมัติเท่าที่ทำได้ |
+| `npm run format` | จัดรูปแบบโค้ดด้วย Prettier (`src`, `tests`, `scripts`, `prisma`) |
+| `npm run format:check` | ตรวจว่ารูปแบบโค้ดตรงตาม Prettier (ใช้ใน CI) |
+| `npm run test:unit` | Unit test (ฟังก์ชันล้วน/middleware — ไม่แตะฐานข้อมูล) |
 | `npm run test:integration` | Integration test (ใช้ฐานข้อมูลเทสต์จริง) |
 | `npm test` | รันทั้ง unit + integration |
 | `npm run test:coverage` | รันทั้งชุดพร้อมรายงาน coverage |
-| `npm run test:ci` | รันทั้งชุดสำหรับ CI → JUnit XML + LCOV (ดูหัวข้อ Jenkins) |
+| `npm run test:ci` | รัน unit + integration สำหรับ CI → JUnit XML + LCOV + coverage gates (`LINE >= 95%`, `BRANCH >= 85%`) |
+| `npm run test:api` | รัน API test แบบ black-box ด้วย Playwright (`tests/api/*.spec.js`) |
+| `npm run test:api:report` | รัน Playwright API test พร้อมรายงาน HTML |
 
 ---
 
@@ -521,6 +529,7 @@ curl http://localhost:4000/health
 | POST | `/refresh` | — | ต่ออายุ token (rotate refresh token) |
 | POST | `/logout` | — | ออกจากระบบ (เพิกถอน refresh token, `204`) |
 | GET | `/me` | Bearer | ข้อมูลผู้ใช้ปัจจุบัน |
+| PATCH | `/password` | Bearer | เปลี่ยนรหัสผ่านของบัญชีตัวเอง (เพิกถอน refresh token เก่าทั้งหมด + คืน token ใหม่) |
 
 ### ครู (Teacher)
 
@@ -686,7 +695,7 @@ curl -X POST http://localhost:4000/api/auth/logout -H "Content-Type: application
 
 | Prisma code | ผลลัพธ์ |
 | :--- | :--- |
-| `P2002` (unique violation) | `409 CONFLICT` + บอกชื่อ field ที่ซ้ำ |
+| `P2002` (unique violation) | `409 CONFLICT` — ข้อมูลซ้ำกับที่มีอยู่แล้ว |
 | `P2025` (record not found) | `404 NOT_FOUND` |
 | `P2003` (foreign key violation) | `409 CONFLICT` |
 
@@ -765,14 +774,18 @@ src/
     errors.js            # ApiError + publicUser()
     serialize.js         # แปลง Prisma Decimal → number ก่อนส่ง JSON
     csv.js               # สร้าง CSV ปลอดภัย (escape + กัน formula injection + BOM)
+    pagination.js        # parsePagination / runPaginated สำหรับ list endpoints
     questionImport.js    # อ่าน/ตรวจไฟล์ CSV–Excel ที่นำเข้าข้อคำถาม (แยกจาก DB เพื่อเทสต์ง่าย)
+    studentImport.js     # อ่าน/ตรวจไฟล์ CSV–Excel ที่นำเข้ารายชื่อนักเรียน
+    tabularFile.js       # ตัวอ่านไฟล์ตาราง .csv (UTF-8/CP874) และ .xlsx ร่วมกัน
+    trustProxy.js        # ตรวจ/แปลงค่า TRUST_PROXY สำหรับ Express และ client IP
     ipAllowlist.js       # ตรวจ IP/CIDR allowlist (IPv4/IPv6) สำหรับจำกัดเครื่องที่เข้าทำข้อสอบ
   middleware/
     auth.js              # authenticate + requireRole/teacherOnly/studentOnly
     validate.js          # ตรวจ params/body/query ด้วย zod
     upload.js            # multer (memory storage) รับไฟล์นำเข้า + แปลง error เป็น ApiError
     error.js             # notFoundHandler + errorHandler (รวม map Prisma error)
-    rateLimit.js         # loginLimiter / registerLimiter
+    rateLimit.js         # loginLimiter / registerLimiter / changePasswordLimiter
   services/              # business logic
     auth.service.js      #  # register/login/refresh/logout + ออก token
     course.service.js
@@ -792,15 +805,18 @@ prisma/
   seed.js                # ข้อมูลตัวอย่าง
 prisma.config.js         # Prisma 7 CLI config (datasource + seed)
 scripts/
+  api-test-server.mjs    # เซิร์ฟเวอร์เฉพาะโหมดเทสต์สำหรับ Playwright API tests
   realtime-smoke.mjs     # ทดสอบ Socket.IO end-to-end (npm run test:realtime)
   test-db.mjs            # เตรียมฐานข้อมูลเทสต์ (สร้าง + migrate) สำหรับ CI
-  ci-check.mjs           # ตรวจเครื่องมือ (Node >= 24.18) ก่อนรัน CI
-  ci-test.mjs            # รันเทสต์ + ออกรายงาน JUnit/LCOV สำหรับ CI (npm run test:ci)
+  ci-check.mjs           # ตรวจเครื่องมือ (Node >= 24.18, npm, git) ก่อนรัน CI
+  ci-test.mjs            # รัน unit + integration + ออกรายงาน JUnit/LCOV + coverage gates (npm run test:ci)
 tests/
   setup-env.js           # ตั้งค่า env ก่อน import แอป (NODE_ENV=test, ชี้ DB _test)
-  helpers/               # ตัวช่วยเทสต์ (db, fixtures, http, csv, api-error)
+  helpers/               # ตัวช่วยเทสต์ (db, fixtures, http, csv, api-error, boot-app)
   unit/                  # unit test (ไม่แตะ DB)
-  integration/           # integration test (PostgreSQL จริง + HTTP จริง)
+  integration/           # integration test (PostgreSQL จริง + HTTP/Socket.IO จริง)
+  api/                   # Playwright black-box API specs (*.api.spec.js)
+playwright.config.js     # ตั้งค่า Playwright API tests (โหมด API ล้วน, workers: 1)
 Jenkinsfile              # ไปป์ไลน์ CI (Windows agent)
 docs/REALTIME.md         # คู่มือชั้น realtime สำหรับ frontend
 diagrams/                # ER Diagram + Flowcharts (Mermaid)
@@ -866,17 +882,21 @@ npm run studio
 | ชุด | ที่อยู่ | ลักษณะ |
 | :--- | :--- | :--- |
 | Unit | `tests/unit/**` | ฟังก์ชันล้วน/middleware — ไม่แตะฐานข้อมูล (เร็ว) |
-| Integration | `tests/integration/**` | ใช้ **PostgreSQL จริง** (ฐานข้อมูลเทสต์แยก) + ยิง HTTP จริงผ่าน Express |
+| Integration | `tests/integration/**` | ใช้ **PostgreSQL จริง** (ฐานข้อมูลเทสต์แยก) + ยิง HTTP/Socket.IO จริงผ่าน Express |
+| API (Black-box) | `tests/api/**` | ใช้ Playwright ยิง HTTP จริงข้ามโปรเซส (`scripts/api-test-server.mjs`) |
 
 ```bash
 # 1) เตรียมฐานข้อมูลเทสต์ (ครั้งแรก/หลังมี migration ใหม่)
 npm run test:db
 
 # 2) รันเทสต์
-npm test                 # ทั้งหมด
-npm run test:unit        # เฉพาะ unit
+npm test                 # ทั้งหมด (unit + integration)
+npm run test:unit        # เฉพาะ unit (ไม่แตะ DB)
 npm run test:integration # เฉพาะ integration
 npm run test:coverage    # พร้อมรายงาน coverage
+npm run test:ci          # รันชุดเทสต์ CI + JUnit/LCOV + ตรวจ LINE >= 95% / BRANCH >= 85%
+npm run test:api         # รัน Playwright API tests (ออกรายงาน reports/playwright-junit.xml)
+npm run test:api:report  # รัน Playwright API tests พร้อมรายงาน HTML
 ```
 
 **หลักการของชุดเทสต์**
@@ -931,21 +951,23 @@ npm run format:check  # ตรวจว่ารูปแบบตรงตา�
 
 **ลำดับสเต็ป**
 
-1. ตรวจเครื่องมือ — Node ต้อง ≥ เวอร์ชันใน `.nvmrc` (`scripts/ci-check.mjs`)
+1. ตรวจเครื่องมือ — Node ≥ `.nvmrc`, `npm`, `git` (`scripts/ci-check.mjs`)
 2. `npm ci` + `npm run generate`
 3. `prisma validate` — ตรวจ schema ก่อนไปต่อ
 4. `npm run lint` (ESLint) + `npm run format:check` (Prettier)
 5. `npm run test:unit` — unit test เร็ว ไม่แตะฐานข้อมูล (ด่านแรก)
 6. `npm run test:db` — สร้าง/ตรวจฐานข้อมูลเทสต์ + `prisma migrate deploy`
 7. `prisma migrate diff --exit-code` — **กันลืมทำ migration** (schema ต่างจาก DB = build แดง)
-8. `npm run test:ci` — integration test + JUnit XML + LCOV + **branch gate 85%**
-9. `npm audit --omit=dev` — รายงานช่องโหว่ (ยังไม่บล็อก build)
+8. `npm run seed` — smoke check ว่า `prisma/seed.js` รันกับ schema ล่าสุดได้
+9. `npm run test:ci` — รัน unit + integration + JUnit XML + LCOV + **LINE ≥ 95% & BRANCH ≥ 85%**
+10. `npm run test:api` (`CI=true`) — Playwright API tests แบบ black-box + `reports/playwright-junit.xml`
+11. `npm audit --omit=dev` — รายงานช่องโหว่ (ยังไม่บล็อก build)
 
-หลังจบ build จะเก็บผล JUnit + Coverage พร้อม **quality gate**:
+หลังจบ build จะเก็บผล JUnit + Coverage พร้อม **quality gate** (บังคับใน `scripts/ci-test.mjs` โดยตรง ไม่พึ่งพา plugin ของ Jenkins):
 
-- `LINE < 95%` → build **แดง** (Coverage plugin ของ Jenkins)
-- `BRANCH < 85%` → build **แดง** (บังคับใน `scripts/ci-test.mjs` เพราะ Coverage plugin
-  อ่านค่า branch จาก LCOV ของ Node ไม่ได้) — ปรับเพดานได้ด้วย env `COVERAGE_MIN_BRANCH`
+- `LINE < 95%` → build **แดง** (ปรับเพดานได้ด้วย env `COVERAGE_MIN_LINE`)
+- `BRANCH < 85%` → build **แดง** (ปรับเพดานได้ด้วย env `COVERAGE_MIN_BRANCH`)
+- ไม่มีไฟล์ `coverage/lcov.info` หรือไม่มีข้อมูล line/branch → build **แดง** (ไม่ข้าม gate แบบเงียบ)
 
 **สิ่งที่ต้องเตรียมบนเครื่อง agent**
 
@@ -966,14 +988,14 @@ npm run format:check  # ตรวจว่ารูปแบบตรงตา�
   — `Jenkinsfile` ใช้ค่านี้ทั้ง `TEST_DATABASE_URL` และ `DATABASE_URL` (ให้ Prisma CLI ใช้ตอน
   `generate` / `migrate`) และจะถูก **mask ใน log** อัตโนมัติ
 - ไม่ต้องมีไฟล์ `.env` บน agent
-- npm cache ตั้งไว้ที่ `D:\jenkins-cache\npm` (นอก workspace จึงไม่ถูกลบด้วย `deleteDir()` ทุกบิลด์) — แก้ได้ใน `environment`
+- npm cache ตั้งค่าเริ่มต้นไว้ที่ `${WORKSPACE}\.npm-cache` (override ได้ด้วย env `JENKINS_NPM_CACHE` บน agent เพื่อเก็บไว้นอก workspace ไม่ให้ `deleteDir()` ลบทุกบิลด์)
 - **trigger เป็นแบบกดเอง** (ไม่มี webhook/poll) — ถ้าต้องการอัตโนมัติให้เพิ่ม `pollSCM` หรือ webhook ภายหลัง
 
 **ผลลัพธ์หลัง build**
 
-- แท็บ **Tests** — ผลทดสอบรายเคสจาก `reports/junit.xml`
-- แท็บ **Coverage** — coverage จาก `coverage/lcov.info` (ต้องติดตั้ง **Coverage plugin**;
-  ถ้ายังไม่มีไปป์ไลน์จะข้ามการเผยแพร่ coverage อย่างเงียบ ๆ ไม่ทำให้ build แดง)
+- แท็บ **Tests** — ผลทดสอบรายเคสจาก `reports/junit.xml` (`node:test`) และ `reports/playwright-junit.xml` (Playwright)
+- แท็บ **Coverage** — แสดงกราฟ coverage จาก `coverage/lcov.info` บน Jenkins UI (ต้องติดตั้ง **Coverage plugin**;
+  ถ้ายังไม่มีจะข้ามเฉพาะการแสดงกราฟ ส่วน quality gate LINE ≥ 95% และ BRANCH ≥ 85% ยังถูกบังคับใน `scripts/ci-test.mjs` เสมอ)
 - **Artifacts** — ดาวน์โหลดทั้งโฟลเดอร์ `reports/` และ `coverage/` ได้
 
 > เทสต์ใช้ฐานข้อมูลเทสต์ร่วมกันและ `TRUNCATE` ทุกเคส — `Jenkinsfile` จึงปิดการรันซ้อนด้วย
@@ -1077,7 +1099,7 @@ VITE_API_BASE_URL=https://<tunnel-host>/api
   และบังคับ **release gate** ก่อนโชว์คะแนน/เฉลย/หมายเหตุ
 - **helmet** ตั้ง header ความปลอดภัยให้ทุก response, ปิด `x-powered-by`
 - **CORS** เป็น allow-list จาก `CORS_ORIGIN` (ใช้ทั้ง REST และ Socket.IO)
-- **Rate limit** ที่ login/register กัน brute-force (production ตรึงค่าจริงไว้ในโค้ด — โหมด dev/test ปรับเพดานหรือปิดได้ด้วย `LOGIN_RATE_LIMIT_MAX` / `REGISTER_RATE_LIMIT_MAX` / `RATE_LIMIT_DISABLED`)
+- **Rate limit** ที่ login/register/change-password กัน brute-force (production ตรึงค่าจริงไว้ในโค้ด — โหมด dev/test ปรับเพดานหรือปิดได้ด้วย `LOGIN_RATE_LIMIT_MAX` / `REGISTER_RATE_LIMIT_MAX` / `CHANGE_PASSWORD_RATE_LIMIT_MAX` / `RATE_LIMIT_DISABLED`)
 - **Ownership check** ทุก endpoint ของครู/นักเรียน — ไม่มีทางเข้าถึงข้อมูลข้ามคน
 - **trust proxy** ตั้งจาก `TRUST_PROXY` (ไม่ตั้งค่า = production ใช้ 1 hop, โหมดอื่นปิด) และเมื่อเปิดไว้จะอ่าน IP จริงจาก `CF-Connecting-IP` ของ Cloudflare — ใช้ทั้ง IP restriction และ rate limit; ใน production จะ **ปิด Swagger UI ให้อัตโนมัติ**
 
@@ -1090,12 +1112,13 @@ VITE_API_BASE_URL=https://<tunnel-host>/api
 
 - **นักเรียนทำข้อสอบได้ 1 ครั้งต่อชุด** (unique `examId + studentId`) — ถ้าต้องการเก็บประวัติหลายครั้งต้องแก้สคีมา
 - ยังไม่มี endpoint ให้ **แก้ไข/ลบ refresh token หลายอุปกรณ์** หรือ revoke ทั้งหมดพร้อมกัน
-- ยังไม่มี **pagination** ในรายการส่วนใหญ่ (มี helper `paginationQuery` เตรียมไว้ใน `validators/common.js` แล้ว)
+- **pagination** รองรับแบบ optional (`?page=&limit=`) ใน list endpoints หลักทั้งหมด (ค่าเริ่มต้นไม่ส่ง = คืนทั้งหมดเพื่อคงสัญญาเดิม; ดู `src/validators/common.js` และ `tests/integration/pagination.test.js`)
 - การปล่อยผลทั้งชุดยังเป็น loop ต่อใบ (ถ้าข้อมูลเยอะมากอาจพิจารณา batch)
 - Realtime แบบ multi-instance ต้องเพิ่ม adapter กลาง เช่น `@socket.io/redis-adapter`
   (ห้อง `user:<id>` จะไม่ข้าม process กันเอง)
-- **มีชุดเทสต์ unit + integration แล้ว** (ดูหัวข้อ [การทดสอบ](#-การทดสอบ)) — ยังไม่มี E2E ระดับเบราว์เซอร์
-  (การทดสอบ UI ทำแยกฝั่ง frontend) และยังไม่มี quality gate บังคับ coverage ขั้นต่ำใน CI
+- **มีชุดเทสต์ unit + integration + Playwright API (`npm run test:api`) แล้ว** และ CI บังคับ quality gate
+  `LINE >= 95%` / `BRANCH >= 85%` (ดูหัวข้อ [การทดสอบ](#-การทดสอบ) และ [CI ด้วย Jenkins](#-ci-ด้วย-jenkins)) —
+  ส่วน E2E ระดับเบราว์เซอร์ทำแยกฝั่ง frontend
 - **นำเข้าไฟล์** รองรับเฉพาะ `.csv` และ `.xlsx` (ยังไม่รองรับ `.xls` แบบเก่า) และสูงสุด 5 MB / 500 แถวต่อครั้ง
 - **นำเข้ารายชื่อนักเรียน** ใช้ `POST /api/classrooms/:classroomId/students/import` (multipart ฟิลด์ `file`) — ตรวจทุกแถวก่อนแบบ all-or-nothing; คนที่มีบัญชีอยู่แล้วจะถูกผูกเข้าห้องให้
 - ยังไม่มี **คลังข้อคำถาม (Question Bank)** แยกจากชุดข้อสอบ (สคีมาผูก `Question` เข้ากับ `Exam` เสมอ)

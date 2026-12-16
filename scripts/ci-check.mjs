@@ -64,4 +64,9 @@ if (!npmVersion) {
   process.exit(1);
 }
 
+if (!gitVersion) {
+  console.error('[ci-check] ไม่พบ git — ติดตั้ง git และเพิ่มลง PATH ก่อนรัน CI');
+  process.exit(1);
+}
+
 console.log('[ci-check] เครื่องมือพร้อมใช้งาน');

@@ -2,21 +2,24 @@
  * Jenkinsfile — CI ของ backend WA Education API (รันบน agent Windows)
  *
  * ลำดับงาน
- *   1. ตรวจเครื่องมือ (Node >= .nvmrc)                    → scripts/ci-check.mjs
+ *   1. ตรวจเครื่องมือ (Node >= .nvmrc, npm, git)             → scripts/ci-check.mjs
  *   2. npm ci + prisma generate                           → เตรียม dependency
- *   3. ตรวจ schema Prisma (validate + migration drift)     → กันลืมทำ migration
+ *   3. ตรวจ schema Prisma (validate)                      → กันสคีมาผิดรูปแบบ
  *   4. lint + format check                                 → ESLint + Prettier
  *   5. unit test (เร็ว ไม่ใช้ DB)                          → ด่านแรกก่อนแตะ DB
  *   6. เตรียมฐานข้อมูลเทสต์ (migrate deploy)               → scripts/test-db.mjs
- *   7. รัน integration test + coverage                     → scripts/ci-test.mjs
- *   8. รัน API test ด้วย Playwright + ออก JUnit XML         → npm run test:api
- *   9. ตรวจช่องโหว่ dependency (ไม่บล็อก build)            → npm audit
+ *   7. ตรวจ migration drift                                → prisma migrate diff --exit-code
+ *   8. ทดสอบ seed ข้อมูลตัวอย่าง (smoke check)             → npm run seed
+ *   9. รันชุดเทสต์รวม (unit + integration) + coverage gate → scripts/ci-test.mjs (LINE >= 95%, BRANCH >= 85%)
+ *  10. รัน API test ด้วย Playwright + ออก JUnit XML         → npm run test:api
+ *  11. ตรวจช่องโหว่ dependency (ไม่บล็อก build)            → npm audit
  *
  * สิ่งที่ต้องเตรียมบน Jenkins
  *   - Credential ชนิด Secret text ชื่อ "wa-education-test-db-url"
  *     เก็บ connection string ของฐานข้อมูลที่ชื่อลงท้าย "_test"
  *     (ใช้ทั้ง TEST_DATABASE_URL และ DATABASE_URL ให้ Prisma CLI)
  *   - Agent ต้องเป็น Windows (สเต็ปใช้ `bat`) — ปรับ `agent { label ... }` ให้ตรงเครื่อง
+ *   - (ตัวเลือก) ตั้ง env `JENKINS_NPM_CACHE` บน agent เพื่อชี้ cache ของ npm นอก workspace
  *
  * หมายเหตุ
  *   - เทสต์ใช้ฐานข้อมูลร่วมกัน (TRUNCATE) จึงปิดการรันซ้อนด้วย disableConcurrentBuilds()
@@ -39,8 +42,8 @@ pipeline {
     // ดึงจาก Jenkins Credentials (ถูก mask ใน log) — ไม่ต้องมีไฟล์ .env บน agent
     TEST_DATABASE_URL = credentials('wa-education-test-db-url')
     DATABASE_URL = credentials('wa-education-test-db-url')
-    // cache ของ npm เก็บนอก workspace เพื่อไม่ให้ deleteDir() ลบทิ้งทุกบิลด์
-    NPM_CONFIG_CACHE = 'D:\\jenkins-cache\\npm'
+    // ใช้ path ภายใน workspace เป็นค่าเริ่มต้น หรือ override ด้วย JENKINS_NPM_CACHE บน agent
+    NPM_CONFIG_CACHE = "${env.JENKINS_NPM_CACHE ?: "${WORKSPACE}\\.npm-cache"}"
     // ลด noise ของ npm ใน log
     NPM_CONFIG_AUDIT = 'false'
     NPM_CONFIG_FUND = 'false'
@@ -98,8 +101,17 @@ pipeline {
       }
     }
 
-    stage('Integration test + coverage') {
+    stage('ทดสอบ seed ข้อมูลตัวอย่าง') {
       steps {
+        // smoke check ว่า prisma/seed.js รันกับ schema ปัจจุบันได้จริง (เทสต์ถัดไปจะ TRUNCATE ก่อนแต่ละเคส)
+        bat 'chcp 65001 >nul & npm run seed'
+      }
+    }
+
+    stage('Test suite + coverage') {
+      steps {
+        // scripts/ci-test.mjs รัน unit + integration เพื่อคำนวณ coverage รวมทั้ง src/**
+        // และบังคับทั้ง LINE >= 95% และ BRANCH >= 85% ด้วยตัวเอง (ไม่พึ่งพา plugin ฝั่ง Jenkins)
         bat 'chcp 65001 >nul & npm run test:ci'
       }
     }
@@ -128,12 +140,11 @@ pipeline {
       // ต้องมี JUnit plugin (มาพร้อม Jenkins อยู่แล้ว)
       junit allowEmptyResults: true, testResults: 'reports/*.xml'
 
-      // เผยแพร่ coverage + quality gate (Coverage plugin, parser LCOV)
-      // LINE < 95% = build แดง
+      // เผยแพร่กราฟ coverage บน Jenkins UI (Coverage plugin, parser LCOV)
+      // หมายเหตุ: quality gate จริง (LINE >= 95%, BRANCH >= 85%) ถูกบังคับใน scripts/ci-test.mjs แล้ว
+      // ดังนั้นต่อให้ Jenkins ไม่มี Coverage plugin ก็ไม่ข้าม gate
       script {
         try {
-          // LINE < 95% = build แดง (branch coverage 85% บังคับใน scripts/ci-test.mjs
-          // เพราะ Coverage plugin อ่านค่า branch จาก LCOV ของ Node ไม่ได้)
           recordCoverage(
             tools: [[parser: 'LCOV', pattern: 'coverage/lcov.info']],
             qualityGates: [
@@ -141,7 +152,7 @@ pipeline {
             ],
           )
         } catch (err) {
-          echo "ข้ามการเผยแพร่ coverage (ยังไม่ได้ติดตั้ง Coverage plugin): ${err.message}"
+          echo "ข้ามการแสดงกราฟ coverage บน Jenkins UI (ยังไม่ได้ติดตั้ง Coverage plugin; gate ถูกตรวจใน test:ci แล้ว): ${err.message}"
         }
       }
 
@@ -158,7 +169,7 @@ pipeline {
     }
 
     cleanup {
-      // ล้าง workspace กัน node_modules ค้าง/ปนกันข้ามบิลด์ (npm cache อยู่นอก workspace จึงไม่หาย)
+      // ล้าง workspace กัน node_modules ค้าง/ปนกันข้ามบิลด์ (ถ้าตั้ง JENKINS_NPM_CACHE นอก workspace จะไม่หาย)
       script {
         try {
           deleteDir()
