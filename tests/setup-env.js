@@ -28,3 +28,6 @@ process.env.BCRYPT_ROUNDS = '4';
 process.env.CORS_ORIGIN ??= 'http://localhost:5173';
 process.env.DOCS_ENABLED = 'false';
 process.env.RATE_LIMIT_DISABLED = 'true';
+
+// ให้เทสต์จำลองการรันหลัง Cloudflare Tunnel ได้ (อ่าน CF-Connecting-IP)
+process.env.TRUST_PROXY = 'true';

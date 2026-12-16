@@ -1,7 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { corsOrigins, docsEnabled, env, isProduction } from '../../src/config/env.js';
+import {
+  corsOrigins,
+  docsEnabled,
+  env,
+  isProduction,
+  trustProxy,
+  trustProxyEnabled,
+} from '../../src/config/env.js';
 
 /** เทสต์ค่าที่อ่านจาก environment (เทสต์รันด้วย node --import ./tests/setup-env.js) */
 
@@ -34,5 +41,10 @@ describe('ค่าที่คำนวณจาก env', () => {
 
   it('docsEnabled = false เมื่อ DOCS_ENABLED=false', () => {
     assert.equal(docsEnabled, false);
+  });
+
+  it('trustProxy ตาม TRUST_PROXY ของเทสต์ (true) และเปิดใช้ header จาก proxy', () => {
+    assert.equal(trustProxy, true);
+    assert.equal(trustProxyEnabled, true);
   });
 });

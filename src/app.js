@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import { corsOrigins, docsEnabled, env, isProduction } from './config/env.js';
+import { corsOrigins, docsEnabled, env, isProduction, trustProxy } from './config/env.js';
 import apiRoutes from './routes/index.js';
 import docsRoutes from './routes/docs.routes.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
@@ -11,7 +11,9 @@ export function createApp() {
   const app = express();
 
   app.disable('x-powered-by');
-  if (isProduction) app.set('trust proxy', 1);
+  // trust proxy ต้องตรงกับ infrastructure: ไม่ตั้งค่า → prod ใช้ 1 hop, dev ปิด
+  // (ตอนรันหลัง Cloudflare Tunnel ให้ตั้ง TRUST_PROXY=true เพื่อให้ req.ip เป็น IP จริง)
+  app.set('trust proxy', trustProxy);
 
   app.use(helmet());
   // exposedHeaders: ให้ frontend (คนละ origin) อ่านชื่อไฟล์จาก Content-Disposition ได้ (ใช้ตอนดาวน์โหลด CSV)

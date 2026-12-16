@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { isTrustProxyEnabled, isValidTrustProxy, resolveTrustProxy } from '../lib/trustProxy.js';
 
 /**
  * อ่านและตรวจค่า environment variables ครั้งเดียวตอนบูต
@@ -15,6 +16,13 @@ const envSchema = z.object({
   JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
   BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(10),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  /// ตั้งเมื่อรันหลัง reverse proxy / Cloudflare Tunnel (ดู src/lib/trustProxy.js)
+  TRUST_PROXY: z
+    .string()
+    .optional()
+    .refine((value) => value === undefined || isValidTrustProxy(value), {
+      message: 'TRUST_PROXY ต้องเป็น true / false / จำนวน hop (0-10) / "loopback" หรือรายการ IP-CIDR คั่นด้วย ,',
+    }),
   /// เปิด Swagger UI — ไม่ใส่ = เปิดใน dev/test, ปิดใน production
   DOCS_ENABLED: z.enum(['true', 'false']).optional(),
   /// เพดาน rate limit ตอน dev/test (production ตรึงค่าจริงไว้ใน middleware/rateLimit.js)
@@ -43,6 +51,16 @@ export const corsOrigins = env.CORS_ORIGIN.split(',')
   .filter(Boolean);
 
 export const isProduction = env.NODE_ENV === 'production';
+
+/**
+ * ค่าที่ใช้ตั้ง `app.set('trust proxy', ...)`
+ * ไม่ตั้งค่า → production ใช้ 1 hop (เหมือนเดิม), โหมดอื่นปิดไว้ก่อน
+ * เปิด tunnel/reverse proxy ในเครื่อง dev → ตั้ง `TRUST_PROXY=true` ใน `.env`
+ */
+export const trustProxy = resolveTrustProxy(env.TRUST_PROXY, { isProduction });
+
+/** ไว้ใจ header ที่ proxy แนบมา (เช่น `CF-Connecting-IP`) ได้หรือไม่ */
+export const trustProxyEnabled = isTrustProxyEnabled(trustProxy);
 
 /** เปิดเอกสาร Swagger UI หรือไม่ (ค่าเริ่มต้น: เปิดทุกโหมดยกเว้น production) */
 export const docsEnabled = env.DOCS_ENABLED ? env.DOCS_ENABLED === 'true' : !isProduction;

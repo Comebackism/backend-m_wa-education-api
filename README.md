@@ -363,6 +363,7 @@ cp .env.example .env
 | `JWT_REFRESH_EXPIRES_IN` | `7d` | | อายุ refresh token |
 | `BCRYPT_ROUNDS` | `10` | | ค่า cost ของ bcrypt (4–15) |
 | `CORS_ORIGIN` | `http://localhost:5173` | | allow-list ของ origin (คั่นหลายค่าด้วย `,`) ใช้ทั้ง REST และ Socket.IO |
+| `TRUST_PROXY` | (ไม่ตั้งค่า) | | ตั้งเมื่อรันหลัง reverse proxy / Cloudflare Tunnel — ไม่ตั้งค่า = production ใช้ 1 hop, โหมดอื่นปิด · รับ `true`/`false`, จำนวน hop `0`–`10`, `loopback` หรือรายการ IP/CIDR (ดู [เชื่อมผ่าน Cloudflare Tunnel](#-เชื่อมผ่าน-cloudflare-tunnel)) |
 | `DOCS_ENABLED` | (ไม่ตั้งค่า) | | เปิด/ปิด Swagger UI — ไม่ตั้งค่า = เปิดใน dev/test, ปิดใน production (ถ้าใส่ใน `.env` ต้องเป็น `true`/`false` เท่านั้น ค่าว่างจะทำให้ config ไม่ผ่าน) |
 | `LOGIN_RATE_LIMIT_MAX` | `10` | | เพดานล็อกอินต่อ 15 นาที/ต่อ IP **เฉพาะ dev/test** (production ตรึง 10 ไว้ในโค้ด) |
 | `REGISTER_RATE_LIMIT_MAX` | `20` | | เพดานสมัครสมาชิกต่อ 1 ชั่วโมง/ต่อ IP **เฉพาะ dev/test** (production ตรึง 20) |
