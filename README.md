@@ -996,11 +996,75 @@ npm run format:check  # ตรวจว่ารูปแบบตรงตา�
 | `/api/docs` เปิดไม่ได้ | `DOCS_ENABLED=false` หรือรันด้วย `NODE_ENV=production` | ตั้ง `DOCS_ENABLED=true` ถ้าจำเป็น |
 | Socket.IO `connect_error: UNAUTHORIZED` | ไม่ได้ส่ง access token หรือ token หมดอายุ | ส่ง `auth: { token }` และ refresh token ให้ใหม่ก่อน |
 | Frontend โดน CORS block | origin ไม่อยู่ใน allow-list | เพิ่ม origin ใน `CORS_ORIGIN` (คั่นหลายค่าด้วย `,`) แล้วรีสตาร์ต |
+| เปิด Cloudflare Tunnel แล้ว IP restriction บล็อกทุกคน / log เห็นแต่ `127.0.0.1` | ยังไม่ได้ตั้ง `TRUST_PROXY` | ตั้ง `TRUST_PROXY=true` ใน `.env` แล้วรีสตาร์ต (ดู [เชื่อมผ่าน Cloudflare Tunnel](#-เชื่อมผ่าน-cloudflare-tunnel)) |
+| หลังเปิด tunnel ล็อกอิน `429` พร้อมกันทั้งระบบ | โควตาถูกนับรวมเป็น IP ของ proxy | อัปเดตโค้ดล่าสุด (rate limit อ่าน IP จริงแล้ว) และตั้ง `TRUST_PROXY=true` |
 | `npm run seed` ไม่ทำอะไร | seed ข้ามเมื่อมีข้อมูล demo อยู่แล้ว | ใช้ `npm run reset` ถ้าต้องการเริ่มใหม่ |
 | เทสต์พัง `ต้องลงท้าย "_test"` | `TEST_DATABASE_URL` ชี้ฐานข้อมูลที่ไม่ใช่ `_test` | ตั้งชื่อ DB ลงท้าย `_test` (เช่น `wa_education_test`) — เป็นการกันพลาดลบข้อมูลจริง |
 | เทสต์ค้าง/ข้อมูลเพี้ยนเป็นระยะ | รันเทสต์ซ้อนกันบน DB เดียว (TRUNCATE ชนกัน) | รันทีละชุด (`--test-concurrency=1` ให้มาแล้ว) และปิด concurrent build ใน Jenkins |
 | Jenkins ค้างที่ "waiting for next available executor" | `agent { label ... }` ไม่ตรงกับ label ของเครื่อง Windows | แก้ label ให้ตรง หรือเปลี่ยนเป็น `agent any` |
 | Jenkins พังตั้งแต่สเต็ปแรก | Node บน agent เก่ากว่า 24.18 | อัปเดต Node (สคริปต์ `scripts/ci-check.mjs` จะบอกเวอร์ชันที่ต้องใช้) |
+
+---
+
+## 🌐 เชื่อมผ่าน Cloudflare Tunnel
+
+ใช้เมื่ออยากให้ **frontend ที่อยู่คนละเครื่อง/คนละเครือข่าย** (หรือจะเปิดให้คนนอกทดลองใช้)
+เรียก backend ที่รันในเครื่องตัวเอง โดยไม่ต้องเปิดพอร์ตออกอินเทอร์เน็ต
+
+```
+เบราว์เซอร์ → https://<tunnel-host> (Cloudflare) → cloudflared (เครื่องคุณ) → http://localhost:4000
+```
+
+### ฝั่ง backend
+
+1. **ตั้ง `TRUST_PROXY`** ใน `.env` (จำเป็น — ไม่งั้นจะเห็นทุกคนเป็น `127.0.0.1`)
+   ```env
+   TRUST_PROXY=true
+   ```
+   > ไม่ตั้งค่า = production ใช้ 1 hop, โหมดอื่นปิด · รับ `true`/`false`, จำนวน hop `0`–`10`,
+   > `loopback` หรือรายการ IP/CIDR — ค่าที่ผิดจะถูกปฏิเสธตอนบูต (zod)
+
+2. **เพิ่ม origin ของ frontend** ใน `CORS_ORIGIN` (คั่นด้วย `,`) แล้วรีสตาร์ต
+   ```env
+   CORS_ORIGIN=http://localhost:5173,https://<frontend-host>
+   ```
+
+3. **เปิด tunnel** (ติดตั้งด้วย `winget install --id Cloudflare.cloudflared`)
+   ```powershell
+   # ทดสอบเร็ว ๆ — URL สุ่ม เปลี่ยนทุกครั้งที่รีสตาร์ต
+   cloudflared tunnel --url http://localhost:4000
+
+   # ถาวร (ต้องมีโดเมนใน Cloudflare)
+   cloudflared tunnel login
+   cloudflared tunnel create wa-api
+   cloudflared tunnel route dns wa-api api.example.com
+   cloudflared tunnel run wa-api
+   ```
+
+4. ตรวจว่าเข้าถึงได้: `https://<tunnel-host>/health` ต้องได้ `{"status":"ok",...}`
+
+### ฝั่ง frontend
+
+```env
+# ต้องมี /api ต่อท้าย และ rebuild/รีสตาร์ต dev server หลังแก้ (Vite ฝังค่าตอน build)
+VITE_API_BASE_URL=https://<tunnel-host>/api
+```
+
+- ถ้าเปิด **frontend** ผ่าน tunnel ด้วย ต้องเพิ่ม `server.allowedHosts` ใน `vite.config.js`
+  (Vite บล็อก host ที่ไม่รู้จัก) และเพิ่ม origin นั้นใน `CORS_ORIGIN`
+- ไม่ต้องแก้อะไรเรื่อง cookie — โปรเจกต์นี้ใช้ Bearer token (`localStorage`)
+
+### สิ่งที่เปลี่ยนไปเมื่ออยู่หลัง tunnel
+
+| เรื่อง | พฤติกรรม |
+| :--- | :--- |
+| **IP restriction ตอนสอบ** | `req.ip` / `CF-Connecting-IP` = IP จริงของผู้ใช้จาก Cloudflare (ไม่ใช่ IP วงในโรงเรียน) → กฎเดิมที่อิง IP โรงเรียนจะไม่ตรง ต้องปรับกฎหรือปิดชั่วคราว |
+| **Rate limit** | นับตาม IP จริงของผู้ใช้ (IPv6 จัดกลุ่ม /56) ไม่ใช่โควตารวมจาก IP ของ proxy |
+| **ความปลอดภัย** | backend ถูกเปิดสาธารณะ → เปลี่ยน `JWT_*_SECRET`, ตั้ง `DOCS_ENABLED=false`, อย่าให้ tunnel ชี้ไปที่พอร์ต PostgreSQL |
+| **URL** | quick tunnel เปลี่ยน URL ทุกครั้งที่รีสตาร์ต → ต้องอัปเดต `.env` ทั้งสองฝั่งและ `CORS_ORIGIN` |
+
+> ถ้า backend เปิดให้เข้าตรง (ไม่มี proxy) ให้ตั้ง `TRUST_PROXY=false` เสมอ
+> เพื่อไม่ให้ client ปลอม header `CF-Connecting-IP` แล้วหลบ IP restriction / rate limit
 
 ---
 
@@ -1015,7 +1079,7 @@ npm run format:check  # ตรวจว่ารูปแบบตรงตา�
 - **CORS** เป็น allow-list จาก `CORS_ORIGIN` (ใช้ทั้ง REST และ Socket.IO)
 - **Rate limit** ที่ login/register กัน brute-force (production ตรึงค่าจริงไว้ในโค้ด — โหมด dev/test ปรับเพดานหรือปิดได้ด้วย `LOGIN_RATE_LIMIT_MAX` / `REGISTER_RATE_LIMIT_MAX` / `RATE_LIMIT_DISABLED`)
 - **Ownership check** ทุก endpoint ของครู/นักเรียน — ไม่มีทางเข้าถึงข้อมูลข้ามคน
-- ใน production จะตั้ง `trust proxy` (สำหรับรันหลัง reverse proxy/load balancer) และ **ปิด Swagger UI ให้อัตโนมัติ**
+- **trust proxy** ตั้งจาก `TRUST_PROXY` (ไม่ตั้งค่า = production ใช้ 1 hop, โหมดอื่นปิด) และเมื่อเปิดไว้จะอ่าน IP จริงจาก `CF-Connecting-IP` ของ Cloudflare — ใช้ทั้ง IP restriction และ rate limit; ใน production จะ **ปิด Swagger UI ให้อัตโนมัติ**
 
 > ⚠️ ก่อน deploy จริง: เปลี่ยน `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` เป็นค่าสุ่มยาว
 > (`openssl rand -base64 48`), ตั้ง `NODE_ENV=production`, และอย่าเปิด `DOCS_ENABLED=true` บนอินเทอร์เน็ต
@@ -1035,7 +1099,7 @@ npm run format:check  # ตรวจว่ารูปแบบตรงตา�
 - **นำเข้าไฟล์** รองรับเฉพาะ `.csv` และ `.xlsx` (ยังไม่รองรับ `.xls` แบบเก่า) และสูงสุด 5 MB / 500 แถวต่อครั้ง
 - **นำเข้ารายชื่อนักเรียน** ใช้ `POST /api/classrooms/:classroomId/students/import` (multipart ฟิลด์ `file`) — ตรวจทุกแถวก่อนแบบ all-or-nothing; คนที่มีบัญชีอยู่แล้วจะถูกผูกเข้าห้องให้
 - ยังไม่มี **คลังข้อคำถาม (Question Bank)** แยกจากชุดข้อสอบ (สคีมาผูก `Question` เข้ากับ `Exam` เสมอ)
-- **IP restriction** ตรวจเฉพาะตอน "เข้าทำ" (ดึงข้อสอบ/เริ่มทำ) ไม่ได้ตรวจทุกคำขอ และอ้าง `req.ip` ตาม `trust proxy` — ถ้ารันหลัง reverse proxy ต้องตั้ง `trust proxy` ให้ถูก (production ตั้งไว้แล้ว)
+- **IP restriction** ตรวจเฉพาะตอน "เข้าทำ" (ดึงข้อสอบ/เริ่มทำ) ไม่ได้ตรวจทุกคำขอ และอ้าง `req.ip` ตาม `TRUST_PROXY` — ถ้ารันหลัง reverse proxy/Cloudflare Tunnel ให้ตั้ง `TRUST_PROXY` ให้ถูก (ดู [เชื่อมผ่าน Cloudflare Tunnel](#-เชื่อมผ่าน-cloudflare-tunnel))
 
 ---
 
