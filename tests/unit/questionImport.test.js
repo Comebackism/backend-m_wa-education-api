@@ -167,6 +167,26 @@ describe('rowsToQuestions — โจทย์และคะแนน', () => {
     const { questions } = rowsToQuestions([HEADER, ['', 'x', '2,5', '', '', '', '', '', '', '']]);
     assert.equal(questions[0].points, 2.5);
   });
+
+  it('รับคะแนนทศนิยมไม่เกิน 2 ตำแหน่ง และปฏิเสธ >2 ตำแหน่ง', () => {
+    const ok = rowsToQuestions([HEADER, ['', 'x', '2.75', '', '', '', '', '', '', '']]);
+    assert.equal(ok.errors.length, 0);
+    assert.equal(ok.questions[0].points, 2.75);
+
+    const tooManyDot = rowsToQuestions([HEADER, ['', 'x', '1.234', '', '', '', '', '', '', '']]);
+    assert.match(tooManyDot.errors[0].message, /2 ตำแหน่ง/);
+
+    const tooManyComma = rowsToQuestions([HEADER, ['', 'x', '2,125', '', '', '', '', '', '', '']]);
+    assert.match(tooManyComma.errors[0].message, /2 ตำแหน่ง|หลักพัน/);
+  });
+
+  it('ปฏิเสธเครื่องหมายคั่นหลักพัน (1,000 / 1,234.50)', () => {
+    for (const bad of ['1,000', '1,234.50', '1,000,000']) {
+      const { questions, errors } = rowsToQuestions([HEADER, ['', 'x', bad, '', '', '', '', '', '', '']]);
+      assert.deepEqual(questions, []);
+      assert.match(errors[0].message, /หลักพัน/);
+    }
+  });
 });
 
 describe('readQuestionImportFile', () => {

@@ -52,7 +52,9 @@ router.post(
 );
 
 router.get('/submissions/:submissionId', validate({ params: idParams('submissionId') }), async (req, res) => {
-  const submission = await submissionService.getStudentSubmission(req.user.id, req.params.submissionId);
+  const submission = await submissionService.getStudentSubmission(req.user.id, req.params.submissionId, {
+    clientIp: getClientIp(req),
+  });
   res.json({ submission });
 });
 
@@ -79,6 +81,7 @@ router.put(
       req.params.submissionId,
       req.user.id,
       req.body.answers,
+      { clientIp: getClientIp(req) },
     );
     res.json(result);
   },

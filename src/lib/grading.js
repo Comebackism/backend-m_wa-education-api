@@ -195,22 +195,26 @@ export async function recalculateExamSubmissions(examId, { submissionIds, totalP
 
 /**
  * คิดคะแนนเต็มของข้อสอบใหม่ (เรียกหลังเพิ่ม/แก้/ลบข้อสอบ)
- * แล้วคิดคะแนนทุกใบที่ส่งแล้วใหม่ใน query คงที่ (ไม่วนทีละใบ)
+ * แล้วคิดคะแนนทุกใบที่ส่งแล้วใหม่ใน query คงที่ภายใน transaction เดียวกัน
  */
-export async function recalculateExamTotals(examId) {
-  const questions = await prisma.question.findMany({
-    where: { examId },
-    select: { points: true },
-  });
-  // ใช้ผลบวกดิบ (ไม่ปัด) ในการคิดเปอร์เซ็นต์ต่อใบให้ตรงสูตรเดิมของ recalculateSubmission
-  const rawPoints = questions.reduce((sum, question) => sum + toNumber(question.points), 0);
-  const totalsPoints = round2(rawPoints);
+export async function recalculateExamTotals(examId, { tx } = {}) {
+  const run = async (client) => {
+    const questions = await client.question.findMany({
+      where: { examId },
+      select: { points: true },
+    });
+    // ใช้ผลบวกดิบ (ไม่ปัด) ในการคิดเปอร์เซ็นต์ต่อใบให้ตรงสูตรเดิมของ recalculateSubmission
+    const rawPoints = questions.reduce((sum, question) => sum + toNumber(question.points), 0);
+    const totalsPoints = round2(rawPoints);
 
-  await prisma.exam.update({ where: { id: examId }, data: { totalsPoints } });
+    await client.exam.update({ where: { id: examId }, data: { totalsPoints } });
 
-  await recalculateExamSubmissions(examId, { totalPoints: rawPoints });
+    await recalculateExamSubmissions(examId, { totalPoints: rawPoints, tx: client });
 
-  return totalsPoints;
+    return totalsPoints;
+  };
+
+  return tx ? run(tx) : prisma.$transaction(run);
 }
 
 /**

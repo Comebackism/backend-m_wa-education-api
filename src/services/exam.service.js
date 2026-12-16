@@ -11,7 +11,13 @@ import {
   isAdminActor,
 } from '../lib/access.js';
 import { recalculateExamSubmissions, recalculateExamTotals, round2 } from '../lib/grading.js';
-import { serializeStudentSubmission, toNumber } from '../lib/serialize.js';
+import {
+  serializeCutoff,
+  serializeExam,
+  serializeQuestion,
+  serializeStudentSubmission,
+  toNumber,
+} from '../lib/serialize.js';
 import { parsePagination, runPaginated } from '../lib/pagination.js';
 import { toCsv } from '../lib/csv.js';
 import { normalizeIpRules } from '../lib/ipAllowlist.js';
@@ -38,7 +44,7 @@ const questionInclude = {
 export async function createExam(teacherId, payload) {
   if (payload.courseId) await getOwnedCourse(teacherId, payload.courseId);
 
-  return prisma.exam.create({
+  const exam = await prisma.exam.create({
     data: {
       title: payload.title,
       description: payload.description ?? null,
@@ -51,6 +57,7 @@ export async function createExam(teacherId, payload) {
     },
     include: { questions: true, cutoffs: true, course: true },
   });
+  return serializeExam(exam);
 }
 
 export async function listExams(teacherId, { status, courseId, page, limit } = {}) {
@@ -60,7 +67,7 @@ export async function listExams(teacherId, { status, courseId, page, limit } = {
     ...(courseId ? { courseId } : {}),
   };
 
-  return runPaginated(
+  const result = await runPaginated(
     parsePagination({ page, limit }),
     (pageArgs = {}) =>
       prisma.exam.findMany({
@@ -74,6 +81,7 @@ export async function listExams(teacherId, { status, courseId, page, limit } = {
       }),
     () => prisma.exam.count({ where }),
   );
+  return { ...result, items: result.items.map(serializeExam) };
 }
 
 export async function getExamDetail(teacherId, examId) {
@@ -98,17 +106,17 @@ export async function getExamDetail(teacherId, examId) {
     _count: { _all: true },
   });
 
-  return {
+  return serializeExam({
     ...exam,
     submissionStats: statusCounts.map((row) => ({ status: row.status, count: row._count._all })),
-  };
+  });
 }
 
 export async function updateExam(teacherId, examId, payload) {
   await getOwnedExam(teacherId, examId);
   if (payload.courseId) await getOwnedCourse(teacherId, payload.courseId);
 
-  return prisma.exam.update({
+  const updated = await prisma.exam.update({
     where: { id: examId },
     data: {
       ...(payload.title !== undefined ? { title: payload.title } : {}),
@@ -122,6 +130,7 @@ export async function updateExam(teacherId, examId, payload) {
         : {}),
     },
   });
+  return serializeExam(updated);
 }
 
 export async function deleteExam(teacherId, examId, { force = false } = {}) {
@@ -140,11 +149,21 @@ export async function deleteExam(teacherId, examId, { force = false } = {}) {
 // questions
 // ---------------------------------------------------------------------------
 
+function assertDraftExam(exam) {
+  if (exam.status !== 'DRAFT') {
+    throw ApiError.conflict('แก้ไขข้อคำถามได้เฉพาะชุดข้อสอบสถานะ DRAFT เท่านั้น');
+  }
+}
+
 function validateQuestionPayload(type, choices) {
   if (type !== 'MULTIPLE_CHOICE') return;
 
   if (!choices || choices.length < 2) {
     throw ApiError.badRequest('ข้อปรนัยต้องมีตัวเลือกอย่างน้อย 2 ตัวเลือก');
+  }
+  const labels = choices.map((choice) => choice.label);
+  if (new Set(labels).size !== labels.length) {
+    throw ApiError.badRequest('ป้ายตัวเลือก (label) ต้องไม่ซ้ำกัน');
   }
   const correctCount = choices.filter((choice) => choice.isCorrect).length;
   if (correctCount !== 1) {
@@ -153,7 +172,8 @@ function validateQuestionPayload(type, choices) {
 }
 
 export async function addQuestion(teacherId, examId, payload) {
-  await getOwnedExam(teacherId, examId);
+  const exam = await getOwnedExam(teacherId, examId);
+  assertDraftExam(exam);
   validateQuestionPayload(payload.type, payload.choices);
 
   const last = await prisma.question.findFirst({
@@ -188,11 +208,12 @@ export async function addQuestion(teacherId, examId, payload) {
   });
 
   await recalculateExamTotals(examId);
-  return question;
+  return serializeQuestion(question);
 }
 
 export async function updateQuestion(teacherId, examId, questionId, payload) {
-  await getOwnedExam(teacherId, examId);
+  const exam = await getOwnedExam(teacherId, examId);
+  assertDraftExam(exam);
 
   const existing = await prisma.question.findFirst({
     where: { id: questionId, examId },
@@ -208,7 +229,7 @@ export async function updateQuestion(teacherId, examId, questionId, payload) {
   );
 
   const question = await prisma.$transaction(async (tx) => {
-    if (nextChoices !== undefined) {
+    if (nextType !== 'MULTIPLE_CHOICE' || nextChoices !== undefined) {
       await tx.choice.deleteMany({ where: { questionId } });
     }
 
@@ -221,7 +242,7 @@ export async function updateQuestion(teacherId, examId, questionId, payload) {
         ...(payload.order !== undefined ? { order: payload.order } : {}),
         ...(payload.referenceText !== undefined ? { referenceText: payload.referenceText } : {}),
         ...(payload.explanation !== undefined ? { explanation: payload.explanation } : {}),
-        ...(nextChoices !== undefined
+        ...(nextType === 'MULTIPLE_CHOICE' && nextChoices !== undefined
           ? {
               choices: {
                 create: nextChoices.map((choice, index) => ({
@@ -239,11 +260,12 @@ export async function updateQuestion(teacherId, examId, questionId, payload) {
   });
 
   await recalculateExamTotals(examId);
-  return question;
+  return serializeQuestion(question);
 }
 
 export async function deleteQuestion(teacherId, examId, questionId) {
-  await getOwnedExam(teacherId, examId);
+  const exam = await getOwnedExam(teacherId, examId);
+  assertDraftExam(exam);
   const result = await prisma.question.deleteMany({ where: { id: questionId, examId } });
   if (result.count === 0) throw ApiError.notFound('ไม่พบข้อสอบข้อนี้');
 
@@ -367,8 +389,14 @@ export async function importQuestionsFromFile(
 }
 
 export async function reorderQuestions(teacherId, examId, items) {
-  await getOwnedExam(teacherId, examId);
+  const exam = await getOwnedExam(teacherId, examId);
+  assertDraftExam(exam);
+
   const ids = items.map((item) => item.id);
+  if (new Set(ids).size !== ids.length) {
+    throw ApiError.badRequest('มีรหัสข้อคำถามซ้ำกันในรายการจัดลำดับ');
+  }
+
   const owned = await prisma.question.findMany({ where: { examId, id: { in: ids } }, select: { id: true } });
   if (owned.length !== ids.length) throw ApiError.badRequest('มีข้อสอบบางข้อที่ไม่ได้อยู่ในชุดนี้');
 
@@ -394,34 +422,77 @@ export async function replaceCutoffs(teacherId, examId, cutoffs) {
     throw ApiError.badRequest('มีเกรดซ้ำกันในเกณฑ์ตัดเกรด');
   }
 
-  await prisma.$transaction(async (tx) => {
+  const rows = await prisma.$transaction(async (tx) => {
     await tx.gradeCutoff.deleteMany({ where: { examId } });
     await tx.gradeCutoff.createMany({
       data: cutoffs.map((cutoff) => ({ examId, grade: cutoff.grade, minPercent: cutoff.minPercent })),
     });
+
+    // เกณฑ์เปลี่ยน → คะแนนเกรดของคนที่ตรวจแล้วต้องคิดใหม่ในทรานแซกชันเดียว
+    await recalculateExamSubmissions(examId, { tx });
+
+    return tx.gradeCutoff.findMany({ where: { examId }, orderBy: { minPercent: 'desc' } });
   });
 
-  // เกณฑ์เปลี่ยน → คะแนนเกรดของคนที่ตรวจแล้วต้องคิดใหม่ (query คงที่ ไม่วนทีละใบ)
-  await recalculateExamSubmissions(examId);
-
-  return prisma.gradeCutoff.findMany({ where: { examId }, orderBy: { minPercent: 'desc' } });
+  return rows.map(serializeCutoff);
 }
 
 export async function assignClassroom(teacherId, examId, payload) {
-  await getOwnedExam(teacherId, examId);
+  const exam = await getOwnedExam(teacherId, examId);
   await getOwnedClassroom(teacherId, payload.classroomId);
+
+  if (payload.availableFrom && payload.availableTo && payload.availableFrom >= payload.availableTo) {
+    throw ApiError.badRequest('เวลาสิ้นสุด (availableTo) ต้องมากกว่าเวลาเริ่มต้น (availableFrom)');
+  }
 
   const existing = await prisma.examAssignment.findUnique({
     where: { examId_classroomId: { examId, classroomId: payload.classroomId } },
   });
   if (existing) throw ApiError.conflict('มอบหมายข้อสอบให้ห้องเรียนนี้แล้ว');
 
-  return prisma.examAssignment.create({
+  const assignment = await prisma.examAssignment.create({
     data: {
       examId,
       classroomId: payload.classroomId,
       availableFrom: payload.availableFrom ?? null,
       availableTo: payload.availableTo ?? null,
+    },
+    include: { classroom: { select: { id: true, name: true } } },
+  });
+
+  if (exam.status === 'PUBLISHED') {
+    const enrollments = await prisma.enrollment.findMany({
+      where: { classroomId: payload.classroomId },
+      select: { studentId: true },
+    });
+    emitToUsers(
+      enrollments.map((enrollment) => enrollment.studentId),
+      RealtimeEvent.EXAM_PUBLISHED,
+      { examId, title: exam.title },
+    );
+  }
+
+  return assignment;
+}
+
+export async function updateAssignment(teacherId, examId, assignmentId, payload) {
+  await getOwnedExam(teacherId, examId);
+  const existing = await prisma.examAssignment.findFirst({
+    where: { id: assignmentId, examId },
+  });
+  if (!existing) throw ApiError.notFound('ไม่พบการมอบหมายนี้');
+
+  const nextFrom = payload.availableFrom !== undefined ? payload.availableFrom : existing.availableFrom;
+  const nextTo = payload.availableTo !== undefined ? payload.availableTo : existing.availableTo;
+  if (nextFrom && nextTo && nextFrom >= nextTo) {
+    throw ApiError.badRequest('เวลาสิ้นสุด (availableTo) ต้องมากกว่าเวลาเริ่มต้น (availableFrom)');
+  }
+
+  return prisma.examAssignment.update({
+    where: { id: assignmentId },
+    data: {
+      ...(payload.availableFrom !== undefined ? { availableFrom: payload.availableFrom } : {}),
+      ...(payload.availableTo !== undefined ? { availableTo: payload.availableTo } : {}),
     },
     include: { classroom: { select: { id: true, name: true } } },
   });
@@ -436,7 +507,8 @@ export async function unassignClassroom(teacherId, examId, assignmentId) {
 
 export async function getCutoffs(teacherId, examId) {
   await getOwnedExam(teacherId, examId);
-  return prisma.gradeCutoff.findMany({ where: { examId }, orderBy: { minPercent: 'desc' } });
+  const cutoffs = await prisma.gradeCutoff.findMany({ where: { examId }, orderBy: { minPercent: 'desc' } });
+  return cutoffs.map(serializeCutoff);
 }
 
 // ---------------------------------------------------------------------------
@@ -472,12 +544,13 @@ export async function publishExam(teacherId, examId) {
     emitToUsers(studentIds, RealtimeEvent.EXAM_PUBLISHED, { examId, title: published.title });
   }
 
-  return published;
+  return serializeExam(published);
 }
 
 export async function closeExam(teacherId, examId) {
   await getOwnedExam(teacherId, examId);
-  return prisma.exam.update({ where: { id: examId }, data: { status: 'CLOSED' } });
+  const closed = await prisma.exam.update({ where: { id: examId }, data: { status: 'CLOSED' } });
+  return serializeExam(closed);
 }
 
 // ---------------------------------------------------------------------------
@@ -498,6 +571,17 @@ export async function listStudentExams(studentId, { page, limit } = {}) {
         include: {
           course: { select: { id: true, code: true, title: true } },
           _count: { select: { questions: true } },
+          assignments: {
+            where: { classroom: { enrollments: { some: { studentId } } } },
+            select: {
+              id: true,
+              classroomId: true,
+              availableFrom: true,
+              availableTo: true,
+              classroom: { select: { id: true, name: true } },
+            },
+            orderBy: { createdAt: 'asc' },
+          },
           submissions: {
             where: { studentId },
             select: {
@@ -518,8 +602,9 @@ export async function listStudentExams(studentId, { page, limit } = {}) {
     () => prisma.exam.count({ where }),
   );
 
+  const now = new Date();
   const rows = exams.map((exam) => {
-    const { submissions, _count, ...rest } = exam;
+    const { submissions, _count, assignments, ...rest } = exam;
     const raw = submissions[0] ?? null;
     // "ไม่รั่ว": โชว์คะแนน/เกรดเฉพาะเมื่อครูกดปล่อยผลแล้วเท่านั้น
     const released = raw?.status === 'RELEASED';
@@ -536,11 +621,25 @@ export async function listStudentExams(studentId, { page, limit } = {}) {
         }
       : null;
 
+    const hasOpenWindow = assignments.some(
+      (assignment) =>
+        (!assignment.availableFrom || now >= assignment.availableFrom) &&
+        (!assignment.availableTo || now <= assignment.availableTo),
+    );
+
     return {
       ...rest,
+      totalsPoints: toNumber(rest.totalsPoints),
       questionsCount: _count.questions,
+      assignments: assignments.map((assignment) => ({
+        id: assignment.id,
+        classroomId: assignment.classroomId,
+        classroom: assignment.classroom,
+        availableFrom: assignment.availableFrom,
+        availableTo: assignment.availableTo,
+      })),
       mySubmission,
-      canStart: !raw || raw.status === 'IN_PROGRESS',
+      canStart: (!raw || raw.status === 'IN_PROGRESS') && hasOpenWindow,
     };
   });
 
@@ -564,7 +663,6 @@ export async function getStudentExamDetail(examId, studentId, { clientIp } = {})
           },
         },
       },
-      assignments: { include: { classroom: { include: { enrollments: { select: { studentId: true } } } } } },
     },
     { clientIp },
   );
@@ -575,6 +673,12 @@ export async function getStudentExamDetail(examId, studentId, { clientIp } = {})
   });
 
   const answered = new Map((submission?.answers ?? []).map((answer) => [answer.questionId, answer]));
+  const mySubmission = submission
+    ? (() => {
+        const { answers: _answers, ...rest } = submission;
+        return serializeStudentSubmission(rest);
+      })()
+    : null;
 
   return {
     id: exam.id,
@@ -594,6 +698,6 @@ export async function getStudentExamDetail(examId, studentId, { clientIp } = {})
       choices: question.choices,
       myAnswer: answered.get(question.id) ?? null,
     })),
-    mySubmission: serializeStudentSubmission(submission),
+    mySubmission,
   };
 }

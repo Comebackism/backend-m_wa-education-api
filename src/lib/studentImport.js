@@ -176,6 +176,6 @@ export function rowsToStudents(rows) {
 
 /** อ่านไฟล์ → ตรวจ → ได้รายชื่อนักเรียนที่พร้อมสร้าง */
 export async function readStudentRosterFile(buffer, filename) {
-  const rows = await parseTabularFileRows(buffer, filename);
+  const rows = await parseTabularFileRows(buffer, filename, { maxRows: MAX_IMPORT_STUDENTS + 100 });
   return rowsToStudents(rows);
 }

@@ -1,19 +1,40 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../lib/errors.js';
 import { getOwnedExam, getOwnedSubmission, actorId, isAdminActor } from '../lib/access.js';
 import { recalculateExamSubmissions, recalculateSubmission, round2 } from '../lib/grading.js';
 import { serializeTeacherSubmission, toNumber } from '../lib/serialize.js';
 import { toCsv } from '../lib/csv.js';
-import { emitToUser, emitToUsers } from '../realtime/emit.js';
+import { emitToUser } from '../realtime/emit.js';
 import { RealtimeEvent } from '../realtime/events.js';
 import { parsePagination, runPaginated } from '../lib/pagination.js';
 
 const studentSelect = { select: { id: true, fullName: true, email: true, studentCode: true } };
 
-export async function listExamSubmissions(teacherId, examId, { status, page, limit } = {}) {
+function buildSubmissionStudentFilter({ classroomId, q } = {}) {
+  const studentWhere = {
+    ...(classroomId ? { enrollments: { some: { classroomId } } } : {}),
+    ...(q
+      ? {
+          OR: [
+            { fullName: { contains: q, mode: 'insensitive' } },
+            { email: { contains: q, mode: 'insensitive' } },
+            { studentCode: { contains: q, mode: 'insensitive' } },
+          ],
+        }
+      : {}),
+  };
+  return Object.keys(studentWhere).length > 0 ? { student: studentWhere } : {};
+}
+
+export async function listExamSubmissions(teacherId, examId, { status, classroomId, q, page, limit } = {}) {
   await getOwnedExam(teacherId, examId);
 
-  const where = { examId, ...(status ? { status } : {}) };
+  const where = {
+    examId,
+    ...(status ? { status } : {}),
+    ...buildSubmissionStudentFilter({ classroomId, q }),
+  };
 
   const { items: submissions, pagination } = await runPaginated(
     parsePagination({ page, limit }),
@@ -89,120 +110,170 @@ export async function getSubmissionDetail(teacherId, submissionId) {
  * ปรนัยถูกตรวจอัตโนมัติแล้ว จึงไม่ให้แก้ผ่าน endpoint นี้
  */
 export async function gradeAnswer(teacherId, answerId, payload) {
-  const answer = await prisma.answer.findUnique({
-    where: { id: answerId },
-    include: { question: true, submission: { include: { exam: true } } },
+  const graded = await prisma.$transaction(async (tx) => {
+    const answer = await tx.answer.findUnique({
+      where: { id: answerId },
+      include: { question: true, submission: { include: { exam: true } } },
+    });
+
+    if (!answer) throw ApiError.notFound('ไม่พบคำตอบข้อนี้');
+    if (!isAdminActor(teacherId) && answer.submission.exam.teacherId !== actorId(teacherId)) {
+      throw ApiError.forbidden('คำตอบนี้ไม่อยู่ในข้อสอบของคุณ');
+    }
+    if (answer.question.type === 'MULTIPLE_CHOICE') {
+      throw ApiError.badRequest('ข้อปรนัยถูกตรวจอัตโนมัติแล้ว ไม่ต้องตรวจเอง');
+    }
+
+    // ล็อกแถว submission กันการตรวจอัตนัยหลายข้อพร้อมกันเขียนทับคะแนนกัน
+    const [lockedSubmission] = await tx.$queryRaw`
+      SELECT id, status FROM "submissions" WHERE id = ${answer.submissionId}::uuid FOR UPDATE
+    `;
+    if (!lockedSubmission || lockedSubmission.status === 'IN_PROGRESS') {
+      throw ApiError.conflict('นักเรียนยังไม่ส่งข้อสอบชุดนี้');
+    }
+
+    const maxPoints = toNumber(answer.question.points);
+    const awardedPoints =
+      payload.awardedPoints !== undefined ? payload.awardedPoints : payload.isCorrect ? maxPoints : 0;
+
+    if (awardedPoints < 0 || awardedPoints > maxPoints) {
+      throw ApiError.badRequest(`คะแนนที่ให้ต้องอยู่ระหว่าง 0 ถึง ${maxPoints}`);
+    }
+
+    await tx.answer.update({
+      where: { id: answerId },
+      data: {
+        isCorrect: payload.isCorrect,
+        awardedPoints: round2(awardedPoints),
+        graderComment: payload.graderComment ?? null,
+        gradedById: actorId(teacherId),
+        gradedAt: new Date(),
+      },
+    });
+
+    // คิดคะแนน + สถานะใหม่ในทรานแซกชันเดียวกัน
+    const updatedSubmission = await recalculateSubmission(answer.submissionId, { tx });
+
+    return {
+      examId: answer.submission.examId,
+      examTeacherId: answer.submission.exam.teacherId,
+      submissionId: answer.submissionId,
+      studentId: answer.submission.studentId,
+      status: updatedSubmission.status,
+    };
   });
 
-  if (!answer) throw ApiError.notFound('ไม่พบคำตอบข้อนี้');
-  if (!isAdminActor(teacherId) && answer.submission.exam.teacherId !== actorId(teacherId)) {
-    throw ApiError.forbidden('คำตอบนี้ไม่อยู่ในข้อสอบของคุณ');
-  }
-  if (answer.question.type === 'MULTIPLE_CHOICE') {
-    throw ApiError.badRequest('ข้อปรนัยถูกตรวจอัตโนมัติแล้ว ไม่ต้องตรวจเอง');
-  }
-  if (answer.submission.status === 'IN_PROGRESS') {
-    throw ApiError.conflict('นักเรียนยังไม่ส่งข้อสอบชุดนี้');
-  }
-
-  const maxPoints = toNumber(answer.question.points);
-  const awardedPoints =
-    payload.awardedPoints !== undefined ? payload.awardedPoints : payload.isCorrect ? maxPoints : 0;
-
-  if (awardedPoints < 0 || awardedPoints > maxPoints) {
-    throw ApiError.badRequest(`คะแนนที่ให้ต้องอยู่ระหว่าง 0 ถึง ${maxPoints}`);
-  }
-
-  await prisma.answer.update({
-    where: { id: answerId },
-    data: {
-      isCorrect: payload.isCorrect,
-      awardedPoints: round2(awardedPoints),
-      graderComment: payload.graderComment ?? null,
-      gradedById: actorId(teacherId),
-      gradedAt: new Date(),
-    },
-  });
-
-  // คิดคะแนน + สถานะใหม่ทันที (ตรวจครบเมื่อไรก็เป็น GRADED + ได้เกรดเลย)
-  await recalculateSubmission(answer.submissionId);
-
-  // แจ้งครูด้วยกันเอง (แท็บ/อุปกรณ์อื่น) ให้รีเฟรชความคืบหน้าการตรวจ
-  emitToUser(actorId(teacherId), RealtimeEvent.SUBMISSION_GRADED, {
-    examId: answer.submission.examId,
-    submissionId: answer.submissionId,
+  // แจ้งครูเจ้าของข้อสอบให้รีเฟรชความคืบหน้าการตรวจ
+  emitToUser(graded.examTeacherId, RealtimeEvent.SUBMISSION_GRADED, {
+    examId: graded.examId,
+    submissionId: graded.submissionId,
     answerId,
   });
 
-  return getSubmissionDetail(teacherId, answer.submissionId);
+  // ถ้าใบนี้ปล่อยผลไปแล้ว (RELEASED) แจ้งนักเรียนด้วยเมื่อคะแนนอัปเดต
+  if (graded.status === 'RELEASED') {
+    emitToUser(graded.studentId, RealtimeEvent.RESULT_RELEASED, {
+      examId: graded.examId,
+      submissionId: graded.submissionId,
+    });
+  }
+
+  return getSubmissionDetail(teacherId, graded.submissionId);
 }
 
 /** ปุ่ม "ส่งผลไปให้นักเรียน" */
 export async function releaseSubmission(teacherId, submissionId) {
-  const submission = await getOwnedSubmission(teacherId, submissionId);
-  if (submission.status === 'IN_PROGRESS') throw ApiError.conflict('นักเรียนยังไม่ส่งข้อสอบชุดนี้');
+  await getOwnedSubmission(teacherId, submissionId);
 
-  const ungraded = await prisma.answer.count({ where: { submissionId, isCorrect: null } });
-  if (ungraded > 0) throw ApiError.unprocessable(`ยังตรวจไม่ครบ เหลืออีก ${ungraded} ข้อ`);
+  const { submission: released, alreadyReleased } = await prisma.$transaction(async (tx) => {
+    const [locked] = await tx.$queryRaw`
+      SELECT id, status, "examId", "studentId", "releasedAt"
+      FROM "submissions"
+      WHERE id = ${submissionId}::uuid
+      FOR UPDATE
+    `;
+    if (!locked) throw ApiError.notFound('ไม่พบการส่งข้อสอบ');
+    if (locked.status === 'IN_PROGRESS') throw ApiError.conflict('นักเรียนยังไม่ส่งข้อสอบชุดนี้');
 
-  await recalculateSubmission(submissionId);
+    if (locked.status === 'RELEASED') {
+      const existing = await tx.submission.findUnique({ where: { id: submissionId } });
+      return { submission: existing, alreadyReleased: true };
+    }
 
-  const released = serializeTeacherSubmission(
-    await prisma.submission.update({
+    const ungraded = await tx.answer.count({ where: { submissionId, isCorrect: null } });
+    if (ungraded > 0) throw ApiError.unprocessable(`ยังตรวจไม่ครบ เหลืออีก ${ungraded} ข้อ`);
+
+    await recalculateSubmission(submissionId, { tx });
+
+    const updated = await tx.submission.update({
       where: { id: submissionId },
       data: { status: 'RELEASED', releasedAt: new Date() },
-    }),
-  );
-
-  // แจ้งนักเรียนทันทีว่าดูผลได้แล้ว (ก่อนหน้านี้จะถูกซ่อนไว้)
-  emitToUser(submission.studentId, RealtimeEvent.RESULT_RELEASED, {
-    examId: submission.examId,
-    submissionId,
+    });
+    return { submission: updated, alreadyReleased: false };
   });
 
-  return released;
+  if (!alreadyReleased) {
+    // แจ้งนักเรียนทันทีว่าดูผลได้แล้ว (ไม่ยิงซ้ำถ้าปล่อยไปแล้ว)
+    emitToUser(released.studentId, RealtimeEvent.RESULT_RELEASED, {
+      examId: released.examId,
+      submissionId,
+    });
+  }
+
+  return serializeTeacherSubmission(released);
 }
 
 /** ปล่อยผลทั้งชุดข้อสอบ (เฉพาะคนที่ตรวจครบแล้ว) */
 export async function releaseExamResults(teacherId, examId) {
   await getOwnedExam(teacherId, examId);
 
-  // หาใบที่ "ตรวจครบ" ด้วย 1 query — ไม่ดึงคำตอบทุกแถวเข้ามาใน Node
-  const candidates = await prisma.$queryRaw`
-    SELECT s."id", s."studentId",
-           EXISTS (
-             SELECT 1 FROM "answers" AS a
-             WHERE a."submissionId" = s."id" AND a."isCorrect" IS NULL
-           ) AS "hasUngraded"
-    FROM "submissions" AS s
-    WHERE s."examId" = ${examId}::uuid
-      AND s."status" IN ('SUBMITTED'::"SubmissionStatus", 'GRADED'::"SubmissionStatus")
-  `;
+  const { ready, skipped, releasedCount } = await prisma.$transaction(async (tx) => {
+    // หาใบที่ "ตรวจครบ" ด้วย 1 query และ lock แถวที่เกี่ยวข้อง
+    const candidates = await tx.$queryRaw`
+      SELECT s."id", s."studentId",
+             EXISTS (
+               SELECT 1 FROM "answers" AS a
+               WHERE a."submissionId" = s."id" AND a."isCorrect" IS NULL
+             ) AS "hasUngraded"
+      FROM "submissions" AS s
+      WHERE s."examId" = ${examId}::uuid
+        AND s."status" IN ('SUBMITTED'::"SubmissionStatus", 'GRADED'::"SubmissionStatus")
+      FOR UPDATE OF s
+    `;
 
-  const ready = candidates.filter((submission) => !submission.hasUngraded);
-  const skipped = candidates.length - ready.length;
+    const readyRows = candidates.filter((submission) => !submission.hasUngraded);
+    const skippedCount = candidates.length - readyRows.length;
 
-  await recalculateExamSubmissions(examId, { submissionIds: ready.map((submission) => submission.id) });
+    if (readyRows.length === 0) {
+      return { ready: [], skipped: skippedCount, releasedCount: 0 };
+    }
 
-  const result = await prisma.submission.updateMany({
-    where: { id: { in: ready.map((submission) => submission.id) } },
-    data: { status: 'RELEASED', releasedAt: new Date() },
+    const readyIds = readyRows.map((submission) => submission.id);
+    await recalculateExamSubmissions(examId, { submissionIds: readyIds, tx });
+
+    const result = await tx.submission.updateMany({
+      where: { id: { in: readyIds } },
+      data: { status: 'RELEASED', releasedAt: new Date() },
+    });
+
+    return { ready: readyRows, skipped: skippedCount, releasedCount: result.count };
   });
 
-  // แจ้งนักเรียนทุกคนที่ถูกปล่อยผลในรอบนี้
-  emitToUsers(
-    ready.map((submission) => submission.studentId),
-    RealtimeEvent.RESULT_RELEASED,
-    { examId },
-  );
+  // แจ้งนักเรียนทุกคนที่ถูกปล่อยผลในรอบนี้ พร้อม submissionId ของแต่ละคน
+  for (const sub of ready) {
+    emitToUser(sub.studentId, RealtimeEvent.RESULT_RELEASED, {
+      examId,
+      submissionId: sub.id,
+    });
+  }
 
   return {
-    released: result.count,
+    released: releasedCount,
     skipped,
     message:
       skipped > 0
-        ? `ปล่อยผลแล้ว ${result.count} คน (ข้าม ${skipped} คนที่ยังตรวจไม่ครบ)`
-        : `ปล่อยผลแล้ว ${result.count} คน`,
+        ? `ปล่อยผลแล้ว ${releasedCount} คน (ข้าม ${skipped} คนที่ยังตรวจไม่ครบ)`
+        : `ปล่อยผลแล้ว ${releasedCount} คน`,
   };
 }
 
@@ -211,7 +282,7 @@ export async function releaseExamResults(teacherId, examId) {
  * ครอบคลุม: จำนวนใบตามสถานะ, งานที่ยังต้องตรวจ/รอปล่อยผล,
  * คะแนนเฉลี่ย–สูงสุด–ต่ำสุด, การกระจายเกรด และอัตราตอบถูกของแต่ละข้อ
  */
-export async function getExamStats(teacherId, examId) {
+export async function getExamStats(teacherId, examId, { classroomId, q } = {}) {
   const exam = await getOwnedExam(teacherId, examId, {
     questions: {
       orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
@@ -220,12 +291,34 @@ export async function getExamStats(teacherId, examId) {
     cutoffs: { orderBy: { minPercent: 'desc' } },
   });
 
+  const classroomFilter = classroomId
+    ? Prisma.sql`AND EXISTS (
+        SELECT 1 FROM "enrollments" AS e
+        WHERE e."studentId" = s."studentId" AND e."classroomId" = ${classroomId}::uuid
+      )`
+    : Prisma.empty;
+
+  const likePattern = q ? `%${q}%` : null;
+  const searchFilter = likePattern
+    ? Prisma.sql`AND EXISTS (
+        SELECT 1 FROM "users" AS u
+        WHERE u."id" = s."studentId"
+          AND (
+            u."fullName" ILIKE ${likePattern}
+            OR u."email" ILIKE ${likePattern}
+            OR COALESCE(u."studentCode", '') ILIKE ${likePattern}
+          )
+      )`
+    : Prisma.empty;
+
   // รวมสถิติใน DB ทั้งหมด — ไม่โหลด submission/answer ทุกแถวเข้ามาใน Node
   const [statusRows, needsGradingRow, scoreRow, gradeRows, questionRows] = await Promise.all([
     prisma.$queryRaw`
       SELECT s."status", COUNT(*)::int AS "count"
       FROM "submissions" AS s
       WHERE s."examId" = ${examId}::uuid
+        ${classroomFilter}
+        ${searchFilter}
       GROUP BY s."status"
     `,
     prisma.$queryRaw`
@@ -233,6 +326,8 @@ export async function getExamStats(teacherId, examId) {
       FROM "submissions" AS s
       WHERE s."examId" = ${examId}::uuid
         AND s."status" = 'SUBMITTED'::"SubmissionStatus"
+        ${classroomFilter}
+        ${searchFilter}
         AND EXISTS (
           SELECT 1 FROM "answers" AS a
           WHERE a."submissionId" = s."id" AND a."isCorrect" IS NULL
@@ -247,6 +342,8 @@ export async function getExamStats(teacherId, examId) {
       FROM "submissions" AS s
       WHERE s."examId" = ${examId}::uuid
         AND s."status" IN ('GRADED'::"SubmissionStatus", 'RELEASED'::"SubmissionStatus")
+        ${classroomFilter}
+        ${searchFilter}
     `,
     prisma.$queryRaw`
       SELECT s."grade", COUNT(*)::int AS "count"
@@ -254,13 +351,18 @@ export async function getExamStats(teacherId, examId) {
       WHERE s."examId" = ${examId}::uuid
         AND s."status" IN ('GRADED'::"SubmissionStatus", 'RELEASED'::"SubmissionStatus")
         AND s."grade" IS NOT NULL
+        ${classroomFilter}
+        ${searchFilter}
       GROUP BY s."grade"
     `,
     prisma.$queryRaw`
       SELECT a."questionId",
              (COUNT(*) FILTER (
-               WHERE a."choiceId" IS NOT NULL
-                  OR (a."textAnswer" IS NOT NULL AND a."textAnswer" <> '')
+               WHERE s."status" IN ('SUBMITTED'::"SubmissionStatus", 'GRADED'::"SubmissionStatus", 'RELEASED'::"SubmissionStatus")
+                 AND (
+                   a."choiceId" IS NOT NULL
+                   OR (a."textAnswer" IS NOT NULL AND a."textAnswer" <> '')
+                 )
              ))::int AS "answeredCount",
              (COUNT(*) FILTER (WHERE a."isCorrect" IS NOT NULL))::int AS "gradedCount",
              (COUNT(*) FILTER (WHERE a."isCorrect" = true))::int AS "correctCount",
@@ -269,6 +371,8 @@ export async function getExamStats(teacherId, examId) {
       FROM "answers" AS a
       JOIN "submissions" AS s ON s."id" = a."submissionId"
       WHERE s."examId" = ${examId}::uuid
+        ${classroomFilter}
+        ${searchFilter}
       GROUP BY a."questionId"
     `,
   ]);
@@ -360,11 +464,15 @@ const CSV_HEADERS = [
  * ส่งออกผลคะแนนทั้งชุดเป็น CSV (สำหรับครู) — เปิดใน Excel ได้ทันที (UTF-8 BOM)
  * รองรับ ?status= เพื่อกรองเฉพาะสถานะ (เช่น RELEASED อย่างเดียว)
  */
-export async function exportExamResultsCsv(teacherId, examId, { status } = {}) {
+export async function exportExamResultsCsv(teacherId, examId, { status, classroomId, q } = {}) {
   const exam = await getOwnedExam(teacherId, examId);
 
   const submissions = await prisma.submission.findMany({
-    where: { examId, ...(status ? { status } : {}) },
+    where: {
+      examId,
+      ...(status ? { status } : {}),
+      ...buildSubmissionStudentFilter({ classroomId, q }),
+    },
     include: {
       student: { select: { fullName: true, email: true, studentCode: true } },
       _count: { select: { answers: { where: { isCorrect: null } } } },

@@ -68,4 +68,19 @@ describe('parseTabularFileRows', () => {
   it('ไม่ระบุชื่อไฟล์ → ApiError (นามสกุลว่าง)', async () => {
     await assert.rejects(() => parseTabularFileRows(Buffer.from('a')), /รองรับเฉพาะไฟล์/);
   });
+
+  it('.xlsx ที่มีจำนวนแถวเกิน maxRows → หยุดอ่านทันทีและโยน ApiError', async () => {
+    const buffer = await buildXlsxBuffer([
+      ['a', 'b'],
+      [1, 2],
+      [3, 4],
+    ]);
+    const okRows = await parseTabularFileRows(buffer, 'exact.xlsx', { maxRows: 3 });
+    assert.equal(okRows.length, 3);
+
+    await assert.rejects(
+      () => parseTabularFileRows(buffer, 'too-many.xlsx', { maxRows: 2 }),
+      /จำนวนแถวเกินกำหนด/,
+    );
+  });
 });

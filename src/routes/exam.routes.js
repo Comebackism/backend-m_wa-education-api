@@ -43,7 +43,13 @@ const choiceSchema = z.object({
 const questionBody = z.object({
   type: z.enum(['MULTIPLE_CHOICE', 'SHORT_ANSWER', 'LONG_ANSWER']),
   prompt: z.string().trim().min(1).max(20000),
-  points: z.coerce.number().positive('คะแนนต้องมากกว่า 0').max(1000),
+  points: z.coerce
+    .number()
+    .positive('คะแนนต้องมากกว่า 0')
+    .max(1000)
+    .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
+      message: 'คะแนนต้องมีทศนิยมไม่เกิน 2 ตำแหน่ง',
+    }),
   order: z.number().int().min(0).optional(),
   referenceText: z.string().max(20000).nullish(),
   explanation: z.string().max(20000).nullish(),
@@ -62,11 +68,34 @@ const cutoffsBody = z.object({
     .max(20),
 });
 
-const assignmentBody = z.object({
-  classroomId: uuid,
+const assignmentWindowFields = {
   availableFrom: z.coerce.date().nullish(),
   availableTo: z.coerce.date().nullish(),
-});
+};
+
+function validateAssignmentWindow(data, ctx) {
+  if (data.availableFrom && data.availableTo && data.availableFrom >= data.availableTo) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['availableTo'],
+      message: 'เวลาสิ้นสุด (availableTo) ต้องมากกว่าเวลาเริ่มต้น (availableFrom)',
+    });
+  }
+}
+
+const assignmentBody = z
+  .object({
+    classroomId: uuid,
+    ...assignmentWindowFields,
+  })
+  .superRefine(validateAssignmentWindow);
+
+const updateAssignmentBody = z
+  .object(assignmentWindowFields)
+  .refine((data) => data.availableFrom !== undefined || data.availableTo !== undefined, {
+    message: 'ต้องระบุ availableFrom หรือ availableTo อย่างน้อย 1 ฟิลด์',
+  })
+  .superRefine(validateAssignmentWindow);
 
 // --- exams -----------------------------------------------------------------
 
@@ -235,6 +264,23 @@ router.post(
   async (req, res) => {
     const assignment = await examService.assignClassroom(req.user, req.params.examId, req.body);
     res.status(201).json({ assignment });
+  },
+);
+
+router.patch(
+  '/:examId/assignments/:assignmentId',
+  validate({
+    params: idParams('examId').extend({ assignmentId: uuid }),
+    body: updateAssignmentBody,
+  }),
+  async (req, res) => {
+    const assignment = await examService.updateAssignment(
+      req.user,
+      req.params.examId,
+      req.params.assignmentId,
+      req.body,
+    );
+    res.json({ assignment });
   },
 );
 

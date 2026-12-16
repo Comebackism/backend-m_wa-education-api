@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
 import { authenticate, teacherOnly } from '../middleware/auth.js';
-import { idParams, withPagination } from '../validators/common.js';
+import { idParams, optionalQueryString, uuid, withPagination } from '../validators/common.js';
 import * as gradingService from '../services/grading.service.js';
 
 const router = Router();
@@ -10,13 +10,17 @@ const router = Router();
 router.use(authenticate, teacherOnly);
 
 const submissionStatus = z.enum(['IN_PROGRESS', 'SUBMITTED', 'GRADED', 'RELEASED']);
+const gradingFilterFields = {
+  classroomId: uuid.optional(),
+  q: optionalQueryString,
+};
 
 // รายการส่งข้อสอบของทั้งชุด
 router.get(
   '/exams/:examId/submissions',
   validate({
     params: idParams('examId'),
-    query: withPagination({ status: submissionStatus.optional() }),
+    query: withPagination({ status: submissionStatus.optional(), ...gradingFilterFields }),
   }),
   async (req, res) => {
     const { items: submissions, pagination } = await gradingService.listExamSubmissions(
@@ -35,15 +39,22 @@ router.post('/exams/:examId/release', validate({ params: idParams('examId') }), 
 });
 
 // สถิติภาพรวมของข้อสอบชุดนี้ (ไว้ทำ dashboard: รอตรวจ/รอปล่อยผล, คะแนนเฉลี่ย, อัตราตอบถูกต่อข้อ)
-router.get('/exams/:examId/stats', validate({ params: idParams('examId') }), async (req, res) => {
-  const stats = await gradingService.getExamStats(req.user, req.params.examId);
-  res.json({ stats });
-});
+router.get(
+  '/exams/:examId/stats',
+  validate({ params: idParams('examId'), query: z.object(gradingFilterFields) }),
+  async (req, res) => {
+    const stats = await gradingService.getExamStats(req.user, req.params.examId, req.validatedQuery);
+    res.json({ stats });
+  },
+);
 
-// ส่งออกผลคะแนนทั้งชุดเป็น CSV (รองรับ ?status=)
+// ส่งออกผลคะแนนทั้งชุดเป็น CSV (รองรับ ?status=, ?classroomId=, ?q=)
 router.get(
   '/exams/:examId/export',
-  validate({ params: idParams('examId'), query: z.object({ status: submissionStatus.optional() }) }),
+  validate({
+    params: idParams('examId'),
+    query: z.object({ status: submissionStatus.optional(), ...gradingFilterFields }),
+  }),
   async (req, res) => {
     const { filename, title, content } = await gradingService.exportExamResultsCsv(
       req.user,

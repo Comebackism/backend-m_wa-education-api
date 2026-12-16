@@ -23,6 +23,21 @@ export function serializeQuestion(question) {
   };
 }
 
+export function serializeCutoff(cutoff) {
+  return decimalFields(cutoff, ['minPercent']);
+}
+
+export function serializeExam(exam) {
+  const result = decimalFields(exam, ['totalsPoints']);
+  if (Array.isArray(result.questions)) {
+    result.questions = result.questions.map(serializeQuestion);
+  }
+  if (Array.isArray(result.cutoffs)) {
+    result.cutoffs = result.cutoffs.map(serializeCutoff);
+  }
+  return result;
+}
+
 /**
  * Submission ที่ส่งให้ครู — เห็นคะแนนได้ทุกฟิลด์
  * (คนละหน้าที่กับ serializeStudentSubmission ด้านล่าง ซึ่งซ่อนคะแนน)

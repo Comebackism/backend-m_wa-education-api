@@ -1,3 +1,5 @@
+import { randomInt } from 'node:crypto';
+
 import { prisma } from '../lib/prisma.js';
 import { ApiError, publicUser } from '../lib/errors.js';
 import { hashPassword } from '../lib/password.js';
@@ -8,10 +10,14 @@ import { parsePagination, runPaginated } from '../lib/pagination.js';
 
 const JOIN_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+function normalizeEmail(email) {
+  return typeof email === 'string' ? email.trim().toLowerCase() : email;
+}
+
 function randomCode(length = 6) {
   let code = '';
   for (let index = 0; index < length; index += 1) {
-    code += JOIN_CODE_ALPHABET[Math.floor(Math.random() * JOIN_CODE_ALPHABET.length)];
+    code += JOIN_CODE_ALPHABET[randomInt(JOIN_CODE_ALPHABET.length)];
   }
   return code;
 }
@@ -29,7 +35,7 @@ function randomPassword(length = 12) {
   const alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let password = '';
   for (let index = 0; index < length; index += 1) {
-    password += alphabet[Math.floor(Math.random() * alphabet.length)];
+    password += alphabet[randomInt(alphabet.length)];
   }
   return password;
 }
@@ -59,6 +65,26 @@ export async function assertStudentOfTeacher(teacherId, studentId) {
   });
   if (!student) throw ApiError.notFound('ไม่พบนักเรียนคนนี้ในห้องเรียนของคุณ');
   return student;
+}
+
+/**
+ * ป้องกันไม่ให้ครูแก้ไขข้อมูลบัญชีหรือรีเซ็ตรหัสผ่านของนักเรียนที่อยู่ห้องของครูท่านอื่นด้วย
+ * (ยกเว้น ADMIN)
+ */
+async function assertCanMutateStudentAccount(teacherId, studentId) {
+  await assertStudentOfTeacher(teacherId, studentId);
+  if (isAdminActor(teacherId)) return;
+
+  const sharedWithOtherTeacher = await prisma.enrollment.findFirst({
+    where: {
+      studentId,
+      classroom: { teacherId: { not: actorId(teacherId) } },
+    },
+    select: { id: true },
+  });
+  if (sharedWithOtherTeacher) {
+    throw ApiError.forbidden('ไม่สามารถแก้ไขบัญชีนักเรียนที่ลงทะเบียนในห้องเรียนของครูท่านอื่นได้');
+  }
 }
 
 export async function createClassroom(teacherId, { name, courseId }) {
@@ -95,7 +121,7 @@ export async function listClassrooms(teacherId, { courseId, page, limit } = {}) 
           course: true,
           _count: { select: { enrollments: true, examAssignments: true } },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         ...pageArgs,
       }),
     () => prisma.classroom.count({ where }),
@@ -109,7 +135,7 @@ export async function getClassroomDetail(teacherId, classroomId) {
     prisma.examAssignment.findMany({
       where: { classroomId },
       include: { exam: { select: { id: true, title: true, status: true } } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     }),
   ]);
   return { ...classroom, students: studentPage.items, examAssignments: assignments };
@@ -125,7 +151,7 @@ export async function listStudents(classroomId, { page, limit } = {}) {
         // เฉพาะบัญชีนักเรียนจริง (กันบัญชี ADMIN ที่ถูกผูกเข้าห้องเพื่อดูฝั่งนักเรียนโผล่ในรายชื่อ)
         where,
         include: { student: true },
-        orderBy: { student: { fullName: 'asc' } },
+        orderBy: [{ student: { fullName: 'asc' } }, { id: 'asc' }],
         ...pageArgs,
       }),
     () => prisma.enrollment.count({ where }),
@@ -188,14 +214,27 @@ export async function exportClassroomStudentsCsv(teacherId, classroomId) {
 export async function addStudentToClassroom(teacherId, classroomId, payload) {
   await getOwnedClassroom(teacherId, classroomId);
 
-  let student = null;
-  if (payload.studentId) {
-    student = await prisma.user.findUnique({ where: { id: payload.studentId } });
-  } else if (payload.email) {
-    student = await prisma.user.findUnique({ where: { email: payload.email } });
-  } else if (payload.studentCode) {
-    student = await prisma.user.findUnique({ where: { studentCode: payload.studentCode } });
+  const email = normalizeEmail(payload.email);
+  const [byId, byEmail, byCode] = await Promise.all([
+    payload.studentId ? prisma.user.findUnique({ where: { id: payload.studentId } }) : null,
+    email ? prisma.user.findUnique({ where: { email } }) : null,
+    payload.studentCode ? prisma.user.findUnique({ where: { studentCode: payload.studentCode } }) : null,
+  ]);
+
+  if (byId && byEmail && byId.id !== byEmail.id) {
+    throw ApiError.conflict('studentId และอีเมลตรงกับบัญชีคนละคน');
   }
+  if (byId && byCode && byId.id !== byCode.id) {
+    throw ApiError.conflict('studentId และรหัสนักเรียนตรงกับบัญชีคนละคน');
+  }
+  if (byEmail && byCode && byEmail.id !== byCode.id) {
+    throw ApiError.conflict('อีเมลกับรหัสนักเรียนตรงกับบัญชีคนละคน');
+  }
+  if (!byId && !byEmail && email && byCode) {
+    throw ApiError.conflict('รหัสนักเรียนนี้ถูกใช้งานโดยบัญชีอื่นแล้ว');
+  }
+
+  let student = byId ?? byEmail ?? byCode ?? null;
 
   if (student && student.role !== 'STUDENT') {
     throw ApiError.badRequest('ผู้ใช้รายนี้ไม่ใช่บทบาท STUDENT');
@@ -203,13 +242,13 @@ export async function addStudentToClassroom(teacherId, classroomId, payload) {
 
   let temporaryPassword = null;
   if (!student) {
-    if (!payload.email || !payload.fullName) {
+    if (!email || !payload.fullName) {
       throw ApiError.badRequest('ต้องระบุ email และ fullName เมื่อสร้างบัญชีนักเรียนใหม่');
     }
     temporaryPassword = resolveTemporaryPassword(payload);
     student = await prisma.user.create({
       data: {
-        email: payload.email,
+        email,
         fullName: payload.fullName,
         studentCode: payload.studentCode ?? null,
         role: 'STUDENT',
@@ -238,34 +277,13 @@ function buildStudentImportMessage(created, enrolled, skipped) {
   return `นำเข้ารายชื่อนักเรียนสำเร็จ — ${parts.join(' · ')}`;
 }
 
-/**
- * นำเข้ารายชื่อนักเรียนจากไฟล์ CSV / .xlsx (ปุ่ม "นำเข้า CSV" ของครู)
- * - ตรวจทุกแถวก่อนแบบ all-or-nothing: ถ้ามีแถวผิด (รูปแบบ หรือชนกับบัญชีเดิม)
- *   จะไม่นำเข้าสักคน แล้วคืน error.details = [{ row, message }] ให้แก้ไฟล์
- * - คนที่มีบัญชีอยู่แล้ว → ผูกเข้าห้องให้ · ถ้าอยู่ในห้องนี้แล้ว → ข้าม (ไม่ถือเป็น error)
- * - คนที่ยังไม่มีบัญชี → สร้างบัญชี STUDENT ให้ พร้อมรหัสผ่าน (ครูระบุ หรือระบบสุ่ม 12 ตัว)
- * - dryRun = true → ตรวจและสรุปผลโดยไม่บันทึก
- */
-export async function importStudentsFromFile(
-  teacherId,
-  classroomId,
-  { buffer, filename },
-  { dryRun = false } = {},
-) {
-  await getOwnedClassroom(teacherId, classroomId);
-
-  const { students, errors } = await readStudentRosterFile(buffer, filename);
-  if (errors.length > 0) {
-    throw ApiError.badRequest(`ไฟล์มีข้อผิดพลาด ${errors.length} แถว — ยังไม่นำเข้ารายชื่อใดเลย`, errors);
-  }
-
-  // ---- ตรวจกับฐานข้อมูลก่อน (all-or-nothing) ----
+async function resolveStudentImportPlan(client, classroomId, students) {
   const emails = students.map((student) => student.email);
   const codes = students.map((student) => student.studentCode).filter(Boolean);
 
   const [usersByEmail, usersByCode] = await Promise.all([
-    prisma.user.findMany({ where: { email: { in: emails } } }),
-    codes.length > 0 ? prisma.user.findMany({ where: { studentCode: { in: codes } } }) : Promise.resolve([]),
+    client.user.findMany({ where: { email: { in: emails } } }),
+    codes.length > 0 ? client.user.findMany({ where: { studentCode: { in: codes } } }) : Promise.resolve([]),
   ]);
   const emailMap = new Map(usersByEmail.map((user) => [user.email, user]));
   const codeMap = new Map(usersByCode.map((user) => [user.studentCode, user]));
@@ -289,33 +307,70 @@ export async function importStudentsFromFile(
       dbErrors.push({ row: row.rowNumber, message: 'อีเมลกับรหัสนักเรียนตรงกับบัญชีคนละคน' });
       continue;
     }
+    if (!matchEmail && matchCode) {
+      dbErrors.push({
+        row: row.rowNumber,
+        message: 'รหัสนักเรียนนี้ถูกใช้โดยบัญชีอื่นแล้ว (อีเมลไม่ตรงกับบัญชีเดิม)',
+      });
+      continue;
+    }
 
-    plan.push({ ...row, existing: matchEmail ?? matchCode ?? null });
+    plan.push({ ...row, existing: matchEmail ?? null });
   }
 
   if (dbErrors.length > 0) {
     throw ApiError.badRequest(`ไฟล์มีข้อผิดพลาด ${dbErrors.length} แถว — ยังไม่นำเข้ารายชื่อใดเลย`, dbErrors);
   }
 
-  // ---- คนที่มีบัญชีแล้วอยู่ในห้องนี้อยู่หรือยัง ----
   const existingIds = plan.filter((row) => row.existing).map((row) => row.existing.id);
   const enrollments =
     existingIds.length > 0
-      ? await prisma.enrollment.findMany({
+      ? await client.enrollment.findMany({
           where: { classroomId, studentId: { in: existingIds } },
           select: { studentId: true },
         })
       : [];
   const enrolledIds = new Set(enrollments.map((enrollment) => enrollment.studentId));
 
-  const items = plan.map((row) => {
+  return { plan, enrolledIds };
+}
+
+/**
+ * นำเข้ารายชื่อนักเรียนจากไฟล์ CSV / .xlsx (ปุ่ม "นำเข้า CSV" ของครู)
+ * - ตรวจทุกแถวก่อนแบบ all-or-nothing: ถ้ามีแถวผิด (รูปแบบ หรือชนกับบัญชีเดิม)
+ *   จะไม่นำเข้าสักคน แล้วคืน error.details = [{ row, message }] ให้แก้ไฟล์
+ * - คนที่มีบัญชีอยู่แล้ว → ผูกเข้าห้องให้ · ถ้าอยู่ในห้องนี้แล้ว → ข้าม (ไม่ถือเป็น error)
+ * - คนที่ยังไม่มีบัญชี → สร้างบัญชี STUDENT ให้ พร้อมรหัสผ่าน (ครูระบุ หรือระบบสุ่ม 12 ตัว)
+ * - dryRun = true → ตรวจและสรุปผลโดยไม่บันทึก
+ */
+export async function importStudentsFromFile(
+  teacherId,
+  classroomId,
+  { buffer, filename },
+  { dryRun = false } = {},
+) {
+  await getOwnedClassroom(teacherId, classroomId);
+
+  const { students, errors } = await readStudentRosterFile(buffer, filename);
+  if (errors.length > 0) {
+    throw ApiError.badRequest(`ไฟล์มีข้อผิดพลาด ${errors.length} แถว — ยังไม่นำเข้ารายชื่อใดเลย`, errors);
+  }
+
+  // ---- ตรวจรอบแรกก่อนทำ bcrypt / dryRun ----
+  const { plan: initialPlan, enrolledIds: initialEnrolledIds } = await resolveStudentImportPlan(
+    prisma,
+    classroomId,
+    students,
+  );
+
+  const previewItems = initialPlan.map((row) => {
     if (row.existing) {
       return {
         row: row.rowNumber,
         email: row.existing.email,
         fullName: row.existing.fullName,
         studentCode: row.existing.studentCode ?? row.studentCode,
-        status: enrolledIds.has(row.existing.id) ? 'skipped' : 'enrolled',
+        status: initialEnrolledIds.has(row.existing.id) ? 'skipped' : 'enrolled',
         temporaryPassword: null,
       };
     }
@@ -329,35 +384,56 @@ export async function importStudentsFromFile(
     };
   });
 
-  const created = items.filter((item) => item.status === 'created').length;
-  const enrolled = items.filter((item) => item.status === 'enrolled').length;
-  const skipped = items.filter((item) => item.status === 'skipped').length;
-
   if (dryRun) {
+    const wouldCreate = previewItems.filter((item) => item.status === 'created').length;
+    const wouldEnroll = previewItems.filter((item) => item.status === 'enrolled').length;
+    const wouldSkip = previewItems.filter((item) => item.status === 'skipped').length;
     return {
       classroomId,
       dryRun: true,
       total: students.length,
-      wouldCreate: created,
-      wouldEnroll: enrolled,
-      wouldSkip: skipped,
-      students: items.map(({ temporaryPassword: _temporaryPassword, ...rest }) => rest),
+      wouldCreate,
+      wouldEnroll,
+      wouldSkip,
+      students: previewItems.map(({ temporaryPassword: _temporaryPassword, ...rest }) => rest),
     };
   }
 
-  // ---- สร้างบัญชีใหม่ + ผูกเข้าห้องใน transaction เดียว ----
-  const createdItems = items.filter((item) => item.status === 'created');
-
-  // bcrypt ทำงานหนัก: hash ทีละคนก่อนเข้า transaction (เหมือนเดิม) เพื่อไม่ให้ธุรกรรมถือ lock นาน
+  // bcrypt ทำงานหนัก: hash ทีละคนก่อนเข้า transaction เพื่อไม่ให้ธุรกรรมถือ lock นาน
   const passwordHashes = new Map();
-  for (const item of createdItems) {
-    passwordHashes.set(item.row, await hashPassword(item.temporaryPassword));
+  for (const item of previewItems) {
+    if (item.status === 'created') {
+      passwordHashes.set(item.row, await hashPassword(item.temporaryPassword));
+    }
   }
+  const tempPasswordByRow = new Map(previewItems.map((item) => [item.row, item.temporaryPassword]));
 
-  const existingIdByRow = new Map(plan.map((row) => [row.rowNumber, row.existing?.id ?? null]));
+  // ---- ตรวจซ้ำ + สร้างบัญชีใหม่ + ผูกเข้าห้องทั้งหมดใน transaction เดียว ----
+  const items = await prisma.$transaction(async (tx) => {
+    const { plan, enrolledIds } = await resolveStudentImportPlan(tx, classroomId, students);
 
-  await prisma.$transaction(async (tx) => {
-    // สร้างบัญชีทั้งหมดใน 1 statement (เดิม create ทีละคน)
+    const txItems = plan.map((row) => {
+      if (row.existing) {
+        return {
+          row: row.rowNumber,
+          email: row.existing.email,
+          fullName: row.existing.fullName,
+          studentCode: row.existing.studentCode ?? row.studentCode,
+          status: enrolledIds.has(row.existing.id) ? 'skipped' : 'enrolled',
+          temporaryPassword: null,
+        };
+      }
+      return {
+        row: row.rowNumber,
+        email: row.email,
+        fullName: row.fullName,
+        studentCode: row.studentCode,
+        status: 'created',
+        temporaryPassword: tempPasswordByRow.get(row.rowNumber) ?? row.password ?? randomPassword(),
+      };
+    });
+
+    const createdItems = txItems.filter((item) => item.status === 'created');
     if (createdItems.length > 0) {
       await tx.user.createMany({
         data: createdItems.map((item) => ({
@@ -370,7 +446,6 @@ export async function importStudentsFromFile(
       });
     }
 
-    // createMany ไม่คืน id → ดึงกลับทีเดียวเพื่อเอาไปผูก enrollment
     const createdUsers =
       createdItems.length > 0
         ? await tx.user.findMany({
@@ -379,9 +454,9 @@ export async function importStudentsFromFile(
           })
         : [];
     const createdIdByEmail = new Map(createdUsers.map((user) => [user.email, user.id]));
+    const existingIdByRow = new Map(plan.map((row) => [row.rowNumber, row.existing?.id ?? null]));
 
-    // ผูกเข้าห้องทั้งหมดใน 1 statement (เดิม create ทีละคน)
-    const enrollmentRows = items
+    const enrollmentRows = txItems
       .filter((item) => item.status !== 'skipped')
       .map((item) => ({
         classroomId,
@@ -392,7 +467,13 @@ export async function importStudentsFromFile(
     if (enrollmentRows.length > 0) {
       await tx.enrollment.createMany({ data: enrollmentRows });
     }
+
+    return txItems;
   });
+
+  const created = items.filter((item) => item.status === 'created').length;
+  const enrolled = items.filter((item) => item.status === 'enrolled').length;
+  const skipped = items.filter((item) => item.status === 'skipped').length;
 
   return {
     classroomId,
@@ -419,16 +500,32 @@ export async function ensureOwned(teacherId, classroomId) {
   return { id: classroomId };
 }
 
-export async function updateClassroom(teacherId, classroomId, { name }) {
+export async function updateClassroom(teacherId, classroomId, payload) {
   await getOwnedClassroom(teacherId, classroomId);
-  return prisma.classroom.update({ where: { id: classroomId }, data: { name } });
+
+  if (payload.courseId) {
+    await getOwnedCourse(teacherId, payload.courseId);
+  }
+
+  return prisma.classroom.update({
+    where: { id: classroomId },
+    data: {
+      ...(payload.name !== undefined ? { name: payload.name } : {}),
+      ...(payload.courseId !== undefined ? { courseId: payload.courseId } : {}),
+      ...(payload.regenerateJoinCode ? { joinCode: await generateJoinCode() } : {}),
+    },
+    include: { course: true },
+  });
 }
 
 export async function deleteClassroom(teacherId, classroomId) {
   const classroom = await getOwnedClassroom(teacherId, classroomId);
 
   const submissionCount = await prisma.submission.count({
-    where: { exam: { assignments: { some: { classroomId: classroom.id } } } },
+    where: {
+      exam: { assignments: { some: { classroomId: classroom.id } } },
+      student: { enrollments: { some: { classroomId: classroom.id } } },
+    },
   });
   if (submissionCount > 0) {
     throw ApiError.conflict('ห้องเรียนนี้มีข้อสอบที่มีการส่งคำตอบแล้ว — ลบไม่ได้เพื่อไม่ให้ประวัติคะแนนหาย');
@@ -455,7 +552,7 @@ export async function listStudentClassrooms(studentId, { page, limit } = {}) {
             },
           },
         },
-        orderBy: { enrolledAt: 'desc' },
+        orderBy: [{ enrolledAt: 'desc' }, { id: 'asc' }],
         ...pageArgs,
       }),
     () => prisma.enrollment.count({ where }),
@@ -534,20 +631,28 @@ export async function listTeacherStudents(teacherId, { q, page, limit } = {}) {
 }
 
 export async function createStudent(teacherId, payload) {
+  const email = normalizeEmail(payload.email);
   const { classroomId, ...studentPayload } = payload;
-  if (classroomId) return addStudentToClassroom(teacherId, classroomId, studentPayload);
+  if (classroomId) {
+    return addStudentToClassroom(teacherId, classroomId, { ...studentPayload, email });
+  }
 
-  if (!payload.email || !payload.fullName) {
+  if (!email || !payload.fullName) {
     throw ApiError.badRequest('ต้องระบุ email และ fullName');
   }
 
-  const exists = await prisma.user.findUnique({ where: { email: payload.email } });
+  const exists = await prisma.user.findUnique({ where: { email } });
   if (exists) throw ApiError.conflict('อีเมลนี้ถูกใช้งานแล้ว');
+
+  if (payload.studentCode) {
+    const codeExists = await prisma.user.findUnique({ where: { studentCode: payload.studentCode } });
+    if (codeExists) throw ApiError.conflict('รหัสนักเรียนนี้ถูกใช้งานแล้ว');
+  }
 
   const temporaryPassword = resolveTemporaryPassword(payload);
   const student = await prisma.user.create({
     data: {
-      email: payload.email,
+      email,
       fullName: payload.fullName,
       studentCode: payload.studentCode ?? null,
       role: 'STUDENT',
@@ -559,7 +664,15 @@ export async function createStudent(teacherId, payload) {
 }
 
 export async function updateStudent(teacherId, studentId, payload) {
-  await assertStudentOfTeacher(teacherId, studentId);
+  await assertCanMutateStudentAccount(teacherId, studentId);
+
+  const email = payload.email !== undefined ? normalizeEmail(payload.email) : undefined;
+  if (email !== undefined) {
+    const emailTaken = await prisma.user.findFirst({
+      where: { email, NOT: { id: studentId } },
+    });
+    if (emailTaken) throw ApiError.conflict('อีเมลนี้ถูกใช้งานแล้ว');
+  }
 
   if (payload.studentCode) {
     const taken = await prisma.user.findFirst({
@@ -568,14 +681,25 @@ export async function updateStudent(teacherId, studentId, payload) {
     if (taken) throw ApiError.conflict('รหัสนักเรียนนี้ถูกใช้งานแล้ว');
   }
 
-  const student = await prisma.user.update({
-    where: { id: studentId },
-    data: {
-      ...(payload.fullName !== undefined ? { fullName: payload.fullName } : {}),
-      ...(payload.email !== undefined ? { email: payload.email } : {}),
-      ...(payload.studentCode !== undefined ? { studentCode: payload.studentCode } : {}),
-      ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
-    },
+  const student = await prisma.$transaction(async (tx) => {
+    const updated = await tx.user.update({
+      where: { id: studentId },
+      data: {
+        ...(payload.fullName !== undefined ? { fullName: payload.fullName } : {}),
+        ...(email !== undefined ? { email } : {}),
+        ...(payload.studentCode !== undefined ? { studentCode: payload.studentCode } : {}),
+        ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
+      },
+    });
+
+    if (payload.isActive === false) {
+      await tx.refreshToken.updateMany({
+        where: { userId: studentId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+
+    return updated;
   });
   return publicUser(student);
 }
@@ -606,11 +730,20 @@ export async function removeStudentFromTeacherClassrooms(teacherId, studentId) {
 }
 
 export async function resetStudentPassword(teacherId, studentId, newPassword) {
-  await assertStudentOfTeacher(teacherId, studentId);
+  await assertCanMutateStudentAccount(teacherId, studentId);
   const password = newPassword ?? randomPassword();
-  await prisma.user.update({
-    where: { id: studentId },
-    data: { passwordHash: await hashPassword(password) },
+  const passwordHash = await hashPassword(password);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: studentId },
+      data: { passwordHash },
+    });
+    await tx.refreshToken.updateMany({
+      where: { userId: studentId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
   });
+
   return { password };
 }

@@ -37,9 +37,17 @@ async function lockSubmission(tx, submissionId, studentId) {
   return submission;
 }
 
+function computeExpiresAt(timeLimitMinutes, availableTo) {
+  const timeLimitDeadline = timeLimitMinutes ? new Date(Date.now() + timeLimitMinutes * 60_000) : null;
+  if (timeLimitDeadline && availableTo) {
+    return new Date(Math.min(timeLimitDeadline.getTime(), availableTo.getTime()));
+  }
+  return timeLimitDeadline ?? availableTo ?? null;
+}
+
 /**
  * เริ่มทำข้อสอบ — ถ้าเคยเริ่มไว้แล้วและยังไม่ส่ง จะคืนใบเดิม (ทำต่อได้)
- * กำหนด expiresAt จาก timeLimitMinutes ของข้อสอบ
+ * กำหนด expiresAt จาก timeLimitMinutes ของข้อสอบ และจำกัดไม่ให้เกิน assignment.availableTo
  */
 export async function startSubmission(examId, studentId, { displayMode, clientIp } = {}) {
   const exam = await getExamForStudent(
@@ -62,30 +70,43 @@ export async function startSubmission(examId, studentId, { displayMode, clientIp
     return serializeStudentSubmission(existing);
   }
 
-  const submission = await prisma.submission.create({
-    data: {
-      examId,
-      studentId,
-      displayMode: displayMode ?? exam.defaultDisplayMode,
-      expiresAt: exam.timeLimitMinutes ? new Date(Date.now() + exam.timeLimitMinutes * 60_000) : null,
-    },
-  });
+  try {
+    const submission = await prisma.submission.create({
+      data: {
+        examId,
+        studentId,
+        displayMode: displayMode ?? exam.defaultDisplayMode,
+        expiresAt: computeExpiresAt(exam.timeLimitMinutes, exam.activeAssignment?.availableTo ?? null),
+      },
+    });
 
-  return serializeStudentSubmission(submission);
+    return serializeStudentSubmission(submission);
+  } catch (error) {
+    if (error?.code !== 'P2002') throw error;
+
+    const raced = await prisma.submission.findUnique({
+      where: { examId_studentId: { examId, studentId } },
+    });
+    if (!raced) throw error;
+    if (raced.status !== 'IN_PROGRESS') throw ApiError.conflict('คุณส่งข้อสอบชุดนี้แล้ว');
+    return serializeStudentSubmission(raced);
+  }
 }
 
 /**
  * บันทึกคำตอบแบบ bulk (เรียกได้เรื่อย ๆ ระหว่างทำข้อสอบ)
  * answers: [{ questionId, choiceId? }] สำหรับปรนัย, [{ questionId, textAnswer? }] สำหรับอัตนัย
  */
-export async function saveAnswers(submissionId, studentId, answers) {
+export async function saveAnswers(submissionId, studentId, answers, { clientIp } = {}) {
   const submission = await getOwnStudentSubmission(studentId, submissionId);
   assertEditable(submission);
 
-  const exam = await prisma.exam.findUnique({
-    where: { id: submission.examId },
-    include: { questions: { include: { choices: true } } },
-  });
+  const exam = await getExamForStudent(
+    submission.examId,
+    studentId,
+    { questions: { include: { choices: true } } },
+    { clientIp },
+  );
   const questionMap = new Map(exam.questions.map((question) => [question.id, question]));
 
   for (const item of answers) {
@@ -164,10 +185,21 @@ export async function submitSubmission(submissionId, studentId, { displayMode } 
 
   const exam = await prisma.exam.findUnique({
     where: { id: submission.examId },
-    include: { questions: { include: { choices: true } } },
+    include: {
+      questions: { include: { choices: true } },
+      assignments: {
+        where: { classroom: { enrollments: { some: { studentId } } } },
+        select: { id: true },
+      },
+    },
   });
+  if (!exam) throw ApiError.notFound('ไม่พบข้อสอบ');
+  if (exam.status !== 'PUBLISHED') throw ApiError.forbidden('ข้อสอบนี้ยังไม่เปิดให้ทำ');
+  if (exam.assignments.length === 0) {
+    throw ApiError.forbidden('คุณไม่ได้อยู่ในห้องเรียนที่ได้รับมอบหมายข้อสอบนี้');
+  }
 
-  await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // ล็อกแถวก่อน: save ที่วิ่งมาทีหลังจะต้องรอ แล้วเห็นสถานะ SUBMITTED ไม่ใช่ IN_PROGRESS
     const locked = await lockSubmission(tx, submissionId, studentId);
     if (locked.status !== 'IN_PROGRESS') throw ApiError.conflict('ข้อสอบชุดนี้ถูกส่งไปแล้ว');
@@ -226,9 +258,9 @@ export async function submitSubmission(submissionId, studentId, { displayMode } 
         ...(displayMode ? { displayMode } : {}),
       },
     });
-  });
 
-  const result = await recalculateSubmission(submissionId);
+    return recalculateSubmission(submissionId, { tx });
+  });
 
   // แจ้งครูเจ้าของข้อสอบว่ามีงานส่งเข้ามาใหม่ (ไว้ทำ dashboard "รอตรวจ")
   emitToUser(exam.teacherId, RealtimeEvent.SUBMISSION_SUBMITTED, {
@@ -241,9 +273,10 @@ export async function submitSubmission(submissionId, studentId, { displayMode } 
 }
 
 /** สถานะการทำข้อสอบของตัวเอง (ไม่มีเฉลย/คะแนนจนกว่าจะปล่อยผล) */
-export async function getStudentSubmission(studentId, submissionId) {
+export async function getStudentSubmission(studentId, submissionId, { clientIp } = {}) {
   const submission = await getOwnStudentSubmission(studentId, submissionId, {
     answers: { select: { questionId: true, choiceId: true, textAnswer: true } },
   });
+  await getExamForStudent(submission.examId, studentId, undefined, { clientIp });
   return serializeStudentSubmission(submission);
 }

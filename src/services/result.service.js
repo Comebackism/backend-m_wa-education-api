@@ -40,7 +40,10 @@ export async function listStudentResults(studentId, { examId, page, limit } = {}
     const released = submission.status === 'RELEASED';
     return {
       submissionId: submission.id,
-      exam: submission.exam,
+      exam: {
+        ...submission.exam,
+        totalsPoints: toNumber(submission.exam.totalsPoints),
+      },
       status: submission.status,
       submittedAt: submission.submittedAt,
       pendingTeacherAction: !released,

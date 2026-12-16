@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   decimalFields,
+  serializeCutoff,
+  serializeExam,
   serializeQuestion,
   serializeStudentSubmission,
   serializeTeacherSubmission,
@@ -59,6 +61,25 @@ describe('serializeQuestion', () => {
 
   it('ไม่มี choices → undefined', () => {
     assert.equal(serializeQuestion({ id: 'q1', points: 1 }).choices, undefined);
+  });
+});
+
+describe('serializeCutoff / serializeExam', () => {
+  it('serializeCutoff แปลง minPercent เป็น number', () => {
+    const cutoff = serializeCutoff({ id: 'c1', grade: 'A', minPercent: '80' });
+    assert.deepEqual(cutoff, { id: 'c1', grade: 'A', minPercent: 80 });
+  });
+
+  it('serializeExam แปลง totalsPoints พร้อม questions และ cutoffs ที่ซ้อนอยู่', () => {
+    const exam = serializeExam({
+      id: 'e1',
+      totalsPoints: '10.5',
+      questions: [{ id: 'q1', points: '2.5', choices: [{ id: 'ch1', label: 'A' }] }],
+      cutoffs: [{ id: 'c1', grade: 'A', minPercent: '80' }],
+    });
+    assert.equal(exam.totalsPoints, 10.5);
+    assert.equal(exam.questions[0].points, 2.5);
+    assert.equal(exam.cutoffs[0].minPercent, 80);
   });
 });
 

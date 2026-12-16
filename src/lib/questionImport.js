@@ -103,7 +103,7 @@ function cellText(value) {
 
 /** อ่านไฟล์ → ตรวจ → ได้รายการข้อคำถามที่พร้อมสร้าง */
 export async function readQuestionImportFile(buffer, filename) {
-  const rows = await parseTabularFileRows(buffer, filename);
+  const rows = await parseTabularFileRows(buffer, filename, { maxRows: MAX_IMPORT_QUESTIONS + 100 });
   return rowsToQuestions(rows);
 }
 /**
@@ -177,14 +177,27 @@ export function rowsToQuestions(rows) {
     else if (prompt.length > MAX_PROMPT_LENGTH) problems.push(`โจทย์ยาวเกิน ${MAX_PROMPT_LENGTH} ตัวอักษร`);
 
     // --- คะแนน -------------------------------------------------------------
-    const rawPoints = cellText(read('points')).replace(/,/g, '.');
+    const rawPoints = cellText(read('points'));
     let points = null;
     if (!rawPoints) {
       problems.push('ต้องระบุคะแนน');
+    } else if (
+      /,\d{3}/.test(rawPoints) ||
+      (rawPoints.match(/,/g)?.length ?? 0) > 1 ||
+      (rawPoints.includes(',') && rawPoints.includes('.'))
+    ) {
+      problems.push('คะแนนต้องเป็นตัวเลขโดยไม่มีเครื่องหมายคั่นหลักพัน (,)');
     } else {
-      points = Number(rawPoints);
-      if (!Number.isFinite(points) || points <= 0) problems.push('คะแนนต้องเป็นตัวเลขมากกว่า 0');
-      else if (points > MAX_POINTS) problems.push(`คะแนนต้องไม่เกิน ${MAX_POINTS}`);
+      const normalizedPoints = rawPoints.replace(',', '.');
+      if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(normalizedPoints)) {
+        problems.push('คะแนนต้องเป็นตัวเลขมากกว่า 0');
+      } else if (!/^-?(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(normalizedPoints)) {
+        problems.push('คะแนนต้องมีทศนิยมไม่เกิน 2 ตำแหน่ง');
+      } else {
+        points = Number(normalizedPoints);
+        if (!Number.isFinite(points) || points <= 0) problems.push('คะแนนต้องเป็นตัวเลขมากกว่า 0');
+        else if (points > MAX_POINTS) problems.push(`คะแนนต้องไม่เกิน ${MAX_POINTS}`);
+      }
     }
 
     // --- ตัวเลือก -----------------------------------------------------------

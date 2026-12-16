@@ -185,7 +185,7 @@ export const openApiDocument = {
         requestBody: body(ref('RefreshInput')),
         responses: {
           ...ok('ต่ออายุสำเร็จ คืน token ชุดใหม่', ref('AuthResponse')),
-          ...pick(400, 401, 500),
+          ...pick(400, 401, 429, 500),
         },
       },
     },
@@ -195,7 +195,7 @@ export const openApiDocument = {
         summary: 'ออกจากระบบ (เพิกถอน refresh token)',
         security: [],
         requestBody: body(ref('RefreshInput')),
-        responses: { ...noContent('เพิกถอนเรียบร้อย'), ...pick(400, 500) },
+        responses: { ...noContent('เพิกถอนเรียบร้อย'), ...pick(400, 429, 500) },
       },
     },
     '/api/auth/me': {
@@ -278,13 +278,13 @@ export const openApiDocument = {
             required: ['course'],
             properties: { course: ref('Course') },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
       patch: {
         tags: ['Courses'],
         summary: 'แก้ไขรายวิชา',
-        requestBody: body(ref('CourseInput')),
+        requestBody: body(ref('CoursePatchInput')),
         responses: {
           ...ok('แก้ไขสำเร็จ', { type: 'object', required: ['course'], properties: { course: ref('Course') } }),
           ...pick(400, 401, 403, 404, 409, 500),
@@ -296,7 +296,7 @@ export const openApiDocument = {
         description: 'ลบไม่ได้ถ้ายังมีข้อสอบผูกอยู่ → `409`',
         responses: {
           ...ok('ลบสำเร็จ', { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } }),
-          ...pick(401, 403, 404, 409, 500),
+          ...pick(400, 401, 403, 404, 409, 500),
         },
       },
     },
@@ -319,7 +319,7 @@ export const openApiDocument = {
             required: ['classroom'],
             properties: { classroom: ref('Classroom') },
           }),
-          ...pick(400, 401, 403, 404, 409, 500),
+          ...pick(400, 401, 403, 404, 409, 429, 500),
         },
       },
     },
@@ -369,16 +369,19 @@ export const openApiDocument = {
             required: ['classroom'],
             properties: { classroom: ref('ClassroomDetail') },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
       patch: {
         tags: ['Classrooms'],
-        summary: 'แก้ไขชื่อห้องเรียน (teacher)',
+        summary: 'แก้ไขห้องเรียน (ชื่อ, รายวิชา, หรือสร้างรหัสเข้าห้องใหม่) (teacher)',
         requestBody: body({
           type: 'object',
-          required: ['name'],
-          properties: { name: { type: 'string', maxLength: 200 } },
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 200 },
+            courseId: { type: 'string', format: 'uuid', nullable: true },
+            regenerateJoinCode: { type: 'boolean', description: 'ส่ง true เพื่อสุ่ม joinCode ใหม่' },
+          },
         }),
         responses: {
           ...ok('แก้ไขสำเร็จ', {
@@ -386,16 +389,16 @@ export const openApiDocument = {
             required: ['classroom'],
             properties: { classroom: ref('Classroom') },
           }),
-          ...pick(400, 401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 409, 500),
         },
       },
       delete: {
         tags: ['Classrooms'],
         summary: 'ลบห้องเรียน (teacher)',
-        description: 'ลบไม่ได้ถ้ามีข้อสอบที่มีการส่งคำตอบแล้ว → `409`',
+        description: 'ลบไม่ได้ถ้ามีนักเรียนในห้องที่ส่งคำตอบข้อสอบที่มอบหมายให้ห้องนี้แล้ว → `409`',
         responses: {
           ...ok('ลบสำเร็จ', { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } }),
-          ...pick(401, 403, 404, 409, 500),
+          ...pick(400, 401, 403, 404, 409, 500),
         },
       },
     },
@@ -446,7 +449,7 @@ export const openApiDocument = {
             description: 'ไฟล์ CSV ของรายชื่อนักเรียน (Content-Disposition: attachment)',
             content: { 'text/csv': { schema: { type: 'string' } } },
           },
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -516,6 +519,31 @@ export const openApiDocument = {
               },
             },
           }),
+          ...ok('ผลการตรวจ (dryRun)', {
+            type: 'object',
+            required: ['classroomId', 'dryRun', 'total', 'wouldCreate', 'wouldEnroll', 'wouldSkip'],
+            properties: {
+              classroomId: { type: 'string', format: 'uuid' },
+              dryRun: { type: 'boolean', enum: [true] },
+              total: { type: 'integer', description: 'จำนวนแถวข้อมูลในไฟล์' },
+              wouldCreate: { type: 'integer' },
+              wouldEnroll: { type: 'integer' },
+              wouldSkip: { type: 'integer' },
+              students: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    row: { type: 'integer' },
+                    email: { type: 'string' },
+                    fullName: { type: 'string' },
+                    studentCode: { type: 'string', nullable: true },
+                    status: { type: 'string', enum: ['created', 'enrolled', 'skipped'] },
+                  },
+                },
+              },
+            },
+          }),
           ...pick(400, 401, 403, 404, 500),
         },
       },
@@ -533,7 +561,7 @@ export const openApiDocument = {
               studentId: { type: 'string', format: 'uuid' },
             },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -625,7 +653,7 @@ export const openApiDocument = {
               },
             },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -700,7 +728,7 @@ export const openApiDocument = {
           ...ok('เกณฑ์มาตรฐาน', {
             type: 'object',
             required: ['cutoffs'],
-            properties: { cutoffs: { type: 'array', items: ref('GradeCutoff') } },
+            properties: { cutoffs: { type: 'array', items: ref('GradeCutoffRule') } },
           }),
           ...pick(401, 403, 500),
         },
@@ -755,13 +783,13 @@ export const openApiDocument = {
             required: ['exam'],
             properties: { exam: ref('ExamDetail') },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
       patch: {
         tags: ['Exams'],
         summary: 'แก้ไขข้อสอบ',
-        requestBody: body(ref('ExamInput')),
+        requestBody: body(ref('ExamPatchInput')),
         responses: {
           ...ok('แก้ไขสำเร็จ', { type: 'object', required: ['exam'], properties: { exam: ref('Exam') } }),
           ...pick(400, 401, 403, 404, 500),
@@ -781,7 +809,7 @@ export const openApiDocument = {
         ],
         responses: {
           ...ok('ลบสำเร็จ', { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } }),
-          ...pick(401, 403, 404, 409, 500),
+          ...pick(400, 401, 403, 404, 409, 500),
         },
       },
     },
@@ -805,7 +833,7 @@ export const openApiDocument = {
         summary: 'ปิดการสอบ (CLOSED)',
         responses: {
           ...ok('ปิดสอบสำเร็จ', { type: 'object', required: ['exam'], properties: { exam: ref('Exam') } }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -815,7 +843,7 @@ export const openApiDocument = {
         tags: ['Exams'],
         summary: 'เพิ่มข้อคำถาม',
         description:
-          'ข้อปรนัยต้องมีตัวเลือก ≥ 2 และมีเฉลย (`isCorrect = true`) 1 ตัวเลือกเท่านั้น · คะแนนเต็มของข้อสอบจะถูกคำนวณใหม่ให้อัตโนมัติ',
+          'ทำได้เฉพาะชุดข้อสอบสถานะ `DRAFT` · ข้อปรนัยต้องมีตัวเลือก ≥ 2, ป้าย (label) ไม่ซ้ำกัน, และมีเฉลย (`isCorrect = true`) 1 ตัวเลือกเท่านั้น · คะแนนเต็มของข้อสอบจะถูกคำนวณใหม่ให้อัตโนมัติ',
         requestBody: body(ref('QuestionInput')),
         responses: {
           ...created('เพิ่มสำเร็จ', {
@@ -823,7 +851,7 @@ export const openApiDocument = {
             required: ['question'],
             properties: { question: ref('Question') },
           }),
-          ...pick(400, 401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 409, 500),
         },
       },
     },
@@ -832,6 +860,7 @@ export const openApiDocument = {
       put: {
         tags: ['Exams'],
         summary: 'จัดลำดับข้อคำถามใหม่',
+        description: 'ทำได้เฉพาะชุดข้อสอบสถานะ `DRAFT` และรหัสข้อ (`id`) ต้องไม่ซ้ำกัน',
         requestBody: body({
           type: 'object',
           required: ['items'],
@@ -864,7 +893,7 @@ export const openApiDocument = {
               },
             },
           }),
-          ...pick(400, 401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 409, 500),
         },
       },
     },
@@ -979,23 +1008,25 @@ export const openApiDocument = {
       patch: {
         tags: ['Exams'],
         summary: 'แก้ไขข้อคำถาม',
-        description: 'ถ้าส่ง `choices` มาใหม่ ตัวเลือกเดิมทั้งหมดจะถูกแทนที่',
-        requestBody: body(ref('QuestionInput')),
+        description:
+          'ทำได้เฉพาะชุดข้อสอบสถานะ `DRAFT` · ถ้าส่ง `choices` มาใหม่ ตัวเลือกเดิมทั้งหมดจะถูกแทนที่ (ถ้าเปลี่ยนประเภทออกจาก `MULTIPLE_CHOICE` ตัวเลือกเดิมจะถูกลบ)',
+        requestBody: body(ref('QuestionPatchInput')),
         responses: {
           ...ok('แก้ไขสำเร็จ', {
             type: 'object',
             required: ['question'],
             properties: { question: ref('Question') },
           }),
-          ...pick(400, 401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 409, 500),
         },
       },
       delete: {
         tags: ['Exams'],
         summary: 'ลบข้อคำถาม',
+        description: 'ทำได้เฉพาะชุดข้อสอบสถานะ `DRAFT`',
         responses: {
           ...ok('ลบสำเร็จ', { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 409, 500),
         },
       },
     },
@@ -1010,7 +1041,7 @@ export const openApiDocument = {
             required: ['cutoffs'],
             properties: { cutoffs: { type: 'array', items: ref('GradeCutoff') } },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
       put: {
@@ -1046,12 +1077,25 @@ export const openApiDocument = {
     },
     '/api/exams/{examId}/assignments/{assignmentId}': {
       parameters: [pathParam('examId', 'รหัสข้อสอบ'), pathParam('assignmentId', 'รหัสการมอบหมาย')],
+      patch: {
+        tags: ['Exams'],
+        summary: 'แก้ไขช่วงเวลาเปิด-ปิดการทำข้อสอบของการมอบหมาย',
+        requestBody: body(ref('UpdateAssignmentInput')),
+        responses: {
+          ...ok('แก้ไขสำเร็จ', {
+            type: 'object',
+            required: ['assignment'],
+            properties: { assignment: ref('ExamAssignment') },
+          }),
+          ...pick(400, 401, 403, 404, 500),
+        },
+      },
       delete: {
         tags: ['Exams'],
         summary: 'ยกเลิกการมอบหมาย',
         responses: {
           ...ok('ยกเลิกสำเร็จ', { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -1070,6 +1114,20 @@ export const openApiDocument = {
             in: 'query',
             required: false,
             schema: { type: 'string', enum: ['IN_PROGRESS', 'SUBMITTED', 'GRADED', 'RELEASED'] },
+          },
+          {
+            name: 'classroomId',
+            in: 'query',
+            required: false,
+            description: 'กรองเฉพาะนักเรียนที่อยู่ในห้องเรียนนี้',
+            schema: { type: 'string', format: 'uuid' },
+          },
+          {
+            name: 'q',
+            in: 'query',
+            required: false,
+            description: 'ค้นหาจากชื่อ อีเมล หรือรหัสนักเรียน',
+            schema: { type: 'string' },
           },
           ...paginationParams,
         ],
@@ -1102,7 +1160,7 @@ export const openApiDocument = {
               message: { type: 'string' },
             },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -1113,13 +1171,29 @@ export const openApiDocument = {
         summary: 'สถิติภาพรวมของข้อสอบ (สำหรับ dashboard)',
         description:
           'คะแนนนับเฉพาะใบที่ตรวจครบ (GRADED/RELEASED) · `needsGrading` = ยังมีข้อที่ไม่ถูกตรวจ · `pendingRelease` = ตรวจครบแล้วรอปล่อยผล',
+        parameters: [
+          {
+            name: 'classroomId',
+            in: 'query',
+            required: false,
+            description: 'กรองเฉพาะนักเรียนที่อยู่ในห้องเรียนนี้',
+            schema: { type: 'string', format: 'uuid' },
+          },
+          {
+            name: 'q',
+            in: 'query',
+            required: false,
+            description: 'ค้นหาจากชื่อ อีเมล หรือรหัสนักเรียน',
+            schema: { type: 'string' },
+          },
+        ],
         responses: {
           ...ok('สถิติของข้อสอบ', {
             type: 'object',
             required: ['stats'],
             properties: { stats: ref('ExamStats') },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -1129,8 +1203,12 @@ export const openApiDocument = {
         tags: ['Grading'],
         summary: 'ส่งออกผลคะแนนทั้งชุดเป็น CSV',
         description:
-          'ตอบกลับเป็น `text/csv` (UTF-8 มี BOM เปิดใน Excel ได้ทันที) · รองรับ `?status=` เพื่อกรองเฉพาะสถานะ',
-        parameters: [{ name: 'status', in: 'query', required: false, schema: ref('SubmissionStatus') }],
+          'ตอบกลับเป็น `text/csv` (UTF-8 มี BOM เปิดใน Excel ได้ทันที) · รองรับ `?status=`, `?classroomId=`, `?q=`',
+        parameters: [
+          { name: 'status', in: 'query', required: false, schema: ref('SubmissionStatus') },
+          { name: 'classroomId', in: 'query', required: false, schema: { type: 'string', format: 'uuid' } },
+          { name: 'q', in: 'query', required: false, schema: { type: 'string' } },
+        ],
         responses: {
           200: {
             description: 'ไฟล์ CSV ของผลคะแนน (Content-Disposition: attachment)',
@@ -1151,7 +1229,7 @@ export const openApiDocument = {
             required: ['submission'],
             properties: { submission: ref('GradingSubmission') },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -1178,14 +1256,15 @@ export const openApiDocument = {
       post: {
         tags: ['Grading'],
         summary: 'ปุ่ม "ส่งผลไปให้นักเรียน" (รายคน)',
-        description: 'ต้องตรวจครบทุกข้อก่อน ถ้ายังเหลือจะได้ `422`',
+        description:
+          'ต้องตรวจครบทุกข้อก่อน ถ้ายังเหลือจะได้ `422` (เรียกซ้ำเมื่อ RELEASED แล้วจะคืนข้อมูลเดิมโดยไม่แก้ releasedAt)',
         responses: {
           ...ok('ปล่อยผลสำเร็จ', {
             type: 'object',
             required: ['submission'],
             properties: { submission: ref('Submission') },
           }),
-          ...pick(401, 403, 404, 409, 422, 500),
+          ...pick(400, 401, 403, 404, 409, 422, 500),
         },
       },
     },
@@ -1204,7 +1283,7 @@ export const openApiDocument = {
             withPaginationMeta({
               type: 'object',
               required: ['classrooms'],
-              properties: { classrooms: { type: 'array', items: ref('Classroom') } },
+              properties: { classrooms: { type: 'array', items: ref('StudentClassroom') } },
             }),
           ),
           ...pick(400, 401, 403, 500),
@@ -1243,7 +1322,7 @@ export const openApiDocument = {
             required: ['exam'],
             properties: { exam: ref('StudentExam') },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -1253,7 +1332,7 @@ export const openApiDocument = {
         tags: ['Student — My'],
         summary: 'เริ่มทำข้อสอบ (หรือทำใบเดิมต่อ)',
         description:
-          'ถ้าเคยเริ่มไว้และยังไม่ส่ง จะคืนใบเดิม · กำหนด `expiresAt` จาก `timeLimitMinutes` ของข้อสอบ · ถ้า IP ผู้เรียกไม่อยู่ใน `allowedIpRanges` ของข้อสอบ จะได้ `403`',
+          'ถ้าเคยเริ่มไว้และยังไม่ส่ง จะคืนใบเดิม · กำหนด `expiresAt` จาก `timeLimitMinutes` ของข้อสอบ (และไม่เกิน `availableTo`) · ถ้า IP ผู้เรียกไม่อยู่ใน `allowedIpRanges` ของข้อสอบ จะได้ `403`',
         requestBody: {
           required: false,
           content: json({ type: 'object', properties: { displayMode: ref('DisplayMode') } }),
@@ -1280,7 +1359,7 @@ export const openApiDocument = {
             required: ['submission'],
             properties: { submission: ref('StudentSubmission') },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -1388,7 +1467,7 @@ export const openApiDocument = {
             required: ['result'],
             properties: { result: ref('StudentResult') },
           }),
-          ...pick(401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 500),
         },
       },
     },
@@ -1490,8 +1569,8 @@ export const openApiDocument = {
         required: ['email', 'password', 'role'],
         properties: {
           email: { type: 'string', format: 'email' },
-          password: { type: 'string' },
-          role: ref('Role'),
+          password: { type: 'string', maxLength: 128 },
+          role: { type: 'string', enum: ['TEACHER', 'STUDENT'] },
         },
         example: { email: 'teacher@demo.local', password: 'Teacher123!', role: 'TEACHER' },
       },
@@ -1548,21 +1627,66 @@ export const openApiDocument = {
           description: { type: 'string', maxLength: 2000, nullable: true },
         },
       },
+      CoursePatchInput: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', maxLength: 50, example: 'MATH-M4' },
+          title: { type: 'string', maxLength: 200 },
+          description: { type: 'string', maxLength: 2000, nullable: true },
+        },
+      },
       Classroom: {
         type: 'object',
         properties: {
           id: { type: 'string', format: 'uuid' },
           name: { type: 'string', example: 'ม.4/1 ห้อง 2' },
           joinCode: { type: 'string', example: 'MATH41' },
-          courseId: { type: 'string', format: 'uuid' },
+          courseId: { type: 'string', format: 'uuid', nullable: true },
           teacherId: { type: 'string', format: 'uuid' },
           createdAt: { type: 'string', format: 'date-time' },
           updatedAt: { type: 'string', format: 'date-time' },
-          course: ref('CourseBrief'),
+          course: { allOf: [ref('CourseBrief')], nullable: true },
           _count: {
             type: 'object',
             nullable: true,
             properties: { enrollments: { type: 'integer' }, examAssignments: { type: 'integer' } },
+          },
+        },
+      },
+      StudentClassroom: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          name: { type: 'string', example: 'ม.4/1 ห้อง 2' },
+          joinCode: { type: 'string', example: 'MATH41' },
+          courseId: { type: 'string', format: 'uuid', nullable: true },
+          teacherId: { type: 'string', format: 'uuid' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+          enrolledAt: { type: 'string', format: 'date-time' },
+          course: { allOf: [ref('CourseBrief')], nullable: true },
+          teacher: {
+            type: 'object',
+            properties: { id: { type: 'string', format: 'uuid' }, fullName: { type: 'string' } },
+          },
+        },
+      },
+      ClassroomExamAssignment: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          examId: { type: 'string', format: 'uuid' },
+          classroomId: { type: 'string', format: 'uuid' },
+          availableFrom: { type: 'string', format: 'date-time', nullable: true },
+          availableTo: { type: 'string', format: 'date-time', nullable: true },
+          createdAt: { type: 'string', format: 'date-time' },
+          exam: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', format: 'uuid' },
+              title: { type: 'string' },
+              status: ref('ExamStatus'),
+            },
           },
         },
       },
@@ -1573,7 +1697,7 @@ export const openApiDocument = {
             type: 'object',
             properties: {
               students: { type: 'array', items: ref('StudentInClassroom') },
-              examAssignments: { type: 'array', items: ref('ExamAssignment') },
+              examAssignments: { type: 'array', items: ref('ClassroomExamAssignment') },
             },
           },
         ],
@@ -1636,7 +1760,7 @@ export const openApiDocument = {
             type: 'string',
             minLength: 8,
             maxLength: 72,
-            description: 'ไม่ส่ง = ใช้ studentCode หรือสุ่มให้',
+            description: 'ไม่ส่ง = ระบบสุ่มให้ (ห้ามซ้ำกับ studentCode)',
           },
         },
       },
@@ -1703,7 +1827,13 @@ export const openApiDocument = {
         properties: {
           type: ref('QuestionType'),
           prompt: { type: 'string', maxLength: 20000 },
-          points: { type: 'number', exclusiveMinimum: 0, maximum: 1000 },
+          points: {
+            type: 'number',
+            exclusiveMinimum: 0,
+            maximum: 1000,
+            multipleOf: 0.01,
+            description: 'มากกว่า 0 สูงสุด 1000 (ทศนิยมไม่เกิน 2 ตำแหน่ง)',
+          },
           order: { type: 'integer', minimum: 0 },
           referenceText: { type: 'string', maxLength: 20000, nullable: true },
           explanation: { type: 'string', maxLength: 20000, nullable: true },
@@ -1711,8 +1841,38 @@ export const openApiDocument = {
             type: 'array',
             maxItems: 10,
             items: ref('ChoiceInput'),
-            description: 'บังคับเมื่อ type = MULTIPLE_CHOICE (≥ 2 ตัวเลือก, เฉลย 1 ตัว)',
+            description: 'บังคับเมื่อ type = MULTIPLE_CHOICE (≥ 2 ตัวเลือก, label ไม่ซ้ำ, เฉลย 1 ตัว)',
           },
+        },
+      },
+      QuestionPatchInput: {
+        type: 'object',
+        properties: {
+          type: ref('QuestionType'),
+          prompt: { type: 'string', maxLength: 20000 },
+          points: {
+            type: 'number',
+            exclusiveMinimum: 0,
+            maximum: 1000,
+            multipleOf: 0.01,
+            description: 'มากกว่า 0 สูงสุด 1000 (ทศนิยมไม่เกิน 2 ตำแหน่ง)',
+          },
+          order: { type: 'integer', minimum: 0 },
+          referenceText: { type: 'string', maxLength: 20000, nullable: true },
+          explanation: { type: 'string', maxLength: 20000, nullable: true },
+          choices: {
+            type: 'array',
+            maxItems: 10,
+            items: ref('ChoiceInput'),
+            description: 'ถ้าส่งมาจะแทนที่ตัวเลือกเดิมทั้งหมด',
+          },
+        },
+      },
+      GradeCutoffRule: {
+        type: 'object',
+        properties: {
+          grade: { type: 'string', example: 'B' },
+          minPercent: { type: 'number', description: 'ขอบล่างแบบรวม (inclusive) ของเปอร์เซ็นต์', example: 70 },
         },
       },
       GradeCutoff: {
@@ -1770,7 +1930,7 @@ export const openApiDocument = {
           totalsPoints: { type: 'number', description: 'คะแนนเต็มรวม (คำนวณอัตโนมัติ)' },
           createdAt: { type: 'string', format: 'date-time' },
           updatedAt: { type: 'string', format: 'date-time' },
-          course: ref('CourseBrief'),
+          course: { allOf: [ref('CourseBrief')], nullable: true },
           questions: { type: 'array', items: ref('Question'), nullable: true },
           cutoffs: { type: 'array', items: ref('GradeCutoff'), nullable: true },
           _count: {
@@ -1828,6 +1988,22 @@ export const openApiDocument = {
           allowedIpRanges: ['203.0.113.0/24'],
         },
       },
+      ExamPatchInput: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', maxLength: 200 },
+          description: { type: 'string', maxLength: 5000, nullable: true },
+          courseId: { type: 'string', format: 'uuid', nullable: true },
+          timeLimitMinutes: { type: 'integer', minimum: 1, maximum: 1440, nullable: true },
+          allowedIpRanges: {
+            type: 'array',
+            maxItems: 50,
+            items: { type: 'string', maxLength: 64 },
+          },
+          defaultDisplayMode: ref('DisplayMode'),
+          questionsPerPage: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+      },
       ExamAssignment: {
         type: 'object',
         properties: {
@@ -1857,6 +2033,14 @@ export const openApiDocument = {
           availableTo: { type: 'string', format: 'date-time', nullable: true },
         },
       },
+      UpdateAssignmentInput: {
+        type: 'object',
+        description: 'อย่างน้อย 1 ฟิลด์ (availableFrom ต้องน้อยกว่า availableTo)',
+        properties: {
+          availableFrom: { type: 'string', format: 'date-time', nullable: true },
+          availableTo: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
 
       // --- submissions & grading ------------------------------------------
       Submission: {
@@ -1880,6 +2064,15 @@ export const openApiDocument = {
           answers: { type: 'array', nullable: true, items: ref('Answer'), description: 'มีเฉพาะบาง endpoint' },
         },
       },
+      StudentBrief: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          fullName: { type: 'string' },
+          email: { type: 'string', format: 'email' },
+          studentCode: { type: 'string', nullable: true },
+        },
+      },
       SubmissionListItem: {
         allOf: [
           ref('Submission'),
@@ -1888,7 +2081,7 @@ export const openApiDocument = {
             properties: {
               needsGrading: { type: 'boolean', description: 'true = ยังมีคำตอบที่ isCorrect = null' },
               ungradedCount: { type: 'integer', description: 'จำนวนข้อที่ยังไม่ได้ตรวจ' },
-              student: ref('User'),
+              student: ref('StudentBrief'),
             },
           },
         ],
@@ -1963,7 +2156,7 @@ export const openApiDocument = {
           {
             type: 'object',
             properties: {
-              student: ref('User'),
+              student: ref('StudentBrief'),
               exam: {
                 type: 'object',
                 properties: {
@@ -2092,11 +2285,34 @@ export const openApiDocument = {
           title: { type: 'string' },
           description: { type: 'string', nullable: true },
           status: ref('ExamStatus'),
+          courseId: { type: 'string', format: 'uuid', nullable: true },
+          teacherId: { type: 'string', format: 'uuid' },
           timeLimitMinutes: { type: 'integer', nullable: true },
+          allowedIpRanges: { type: 'array', items: { type: 'string' } },
           defaultDisplayMode: ref('DisplayMode'),
+          questionsPerPage: { type: 'integer' },
+          totalsPoints: { type: 'number' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
           questionsCount: { type: 'integer' },
-          course: ref('CourseBrief'),
-          canStart: { type: 'boolean', description: 'true = ยังไม่ส่ง (เริ่มทำ/ทำต่อได้)' },
+          course: { allOf: [ref('CourseBrief')], nullable: true },
+          assignments: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', format: 'uuid' },
+                classroomId: { type: 'string', format: 'uuid' },
+                classroom: {
+                  type: 'object',
+                  properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' } },
+                },
+                availableFrom: { type: 'string', format: 'date-time', nullable: true },
+                availableTo: { type: 'string', format: 'date-time', nullable: true },
+              },
+            },
+          },
+          canStart: { type: 'boolean', description: 'true = ยังไม่ส่ง และอยู่ในช่วงเวลาเปิดสอบ' },
           mySubmission: {
             type: 'object',
             nullable: true,
@@ -2158,7 +2374,7 @@ export const openApiDocument = {
               },
             },
           },
-          mySubmission: { ...ref('StudentSubmission'), nullable: true },
+          mySubmission: { allOf: [ref('StudentSubmission')], nullable: true },
         },
       },
       StudentResultListItem: {
@@ -2171,7 +2387,7 @@ export const openApiDocument = {
               id: { type: 'string', format: 'uuid' },
               title: { type: 'string' },
               totalsPoints: { type: 'number' },
-              course: ref('CourseBrief'),
+              course: { allOf: [ref('CourseBrief')], nullable: true },
             },
           },
           status: ref('SubmissionStatus'),
@@ -2196,7 +2412,7 @@ export const openApiDocument = {
               id: { type: 'string', format: 'uuid' },
               title: { type: 'string' },
               totalsPoints: { type: 'number' },
-              cutoffs: { type: 'array', items: ref('GradeCutoff') },
+              cutoffs: { type: 'array', items: ref('GradeCutoffRule') },
             },
           },
           status: ref('SubmissionStatus'),

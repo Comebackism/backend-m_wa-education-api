@@ -46,62 +46,133 @@ export async function getOwnedExam(actor, examId, include) {
 
 /**
  * submission ต้องเป็นของข้อสอบที่ครูคนนี้เป็นเจ้าของ
- * ตรวจเจ้าของก่อน (query เบา ๆ) แล้วค่อยดึงข้อมูลตาม include ที่ผู้เรียกต้องการ
- * เพราะ include ของผู้เรียกอาจไม่ดึง teacherId มาด้วย
+ * ตรวจเจ้าของและดึงข้อมูลตาม include ใน query เดียว (ไม่ยิงซ้ำ 2 รอบ)
  */
 export async function getOwnedSubmission(actor, submissionId, include) {
-  const owner = await prisma.submission.findUnique({
+  if (isAdminActor(actor)) {
+    const submission = await prisma.submission.findUnique({
+      where: { id: submissionId },
+      ...(include ? { include } : {}),
+    });
+    if (!submission) throw ApiError.notFound('ไม่พบการส่งข้อสอบ');
+    return submission;
+  }
+
+  const callerExamInclude = include?.exam;
+  const needExtraExam = !callerExamInclude;
+  const needExtraTeacherId = Boolean(callerExamInclude?.select && !callerExamInclude.select.teacherId);
+
+  const effectiveInclude = {
+    ...include,
+    exam: needExtraExam
+      ? { select: { teacherId: true } }
+      : needExtraTeacherId
+        ? { ...callerExamInclude, select: { ...callerExamInclude.select, teacherId: true } }
+        : callerExamInclude,
+  };
+
+  const submission = await prisma.submission.findUnique({
     where: { id: submissionId },
-    select: { exam: { select: { teacherId: true } } },
+    include: effectiveInclude,
   });
-  if (!owner) throw ApiError.notFound('ไม่พบการส่งข้อสอบ');
-  if (!isAdminActor(actor) && owner.exam.teacherId !== actorId(actor)) {
+  if (!submission) throw ApiError.notFound('ไม่พบการส่งข้อสอบ');
+  if (submission.exam.teacherId !== actorId(actor)) {
     throw ApiError.forbidden('การส่งข้อสอบนี้ไม่ใช่ข้อสอบของคุณ');
   }
 
-  return prisma.submission.findUnique({ where: { id: submissionId }, include });
+  if (needExtraExam) {
+    delete submission.exam;
+  } else if (needExtraTeacherId) {
+    delete submission.exam.teacherId;
+  }
+  return submission;
 }
 
-/** submission ต้องเป็นของนักเรียนคนนี้ */
+/** submission ต้องเป็นของนักเรียนคนนี้ (1 query) */
 export async function getOwnStudentSubmission(studentId, submissionId, include) {
-  const owner = await prisma.submission.findUnique({
+  const submission = await prisma.submission.findUnique({
     where: { id: submissionId },
-    select: { studentId: true },
+    ...(include ? { include } : {}),
   });
-  if (!owner) throw ApiError.notFound('ไม่พบการส่งข้อสอบ');
-  if (owner.studentId !== studentId) throw ApiError.forbidden('การส่งข้อสอบนี้ไม่ใช่ของคุณ');
-
-  return prisma.submission.findUnique({ where: { id: submissionId }, include });
+  if (!submission) throw ApiError.notFound('ไม่พบการส่งข้อสอบ');
+  if (submission.studentId !== studentId) throw ApiError.forbidden('การส่งข้อสอบนี้ไม่ใช่ของคุณ');
+  return submission;
 }
 
 /**
- * ข้อสอบที่นักเรียนคนนี้มีสิทธิ์ทำ (เปิดสอบแล้ว + ถูก assign เข้าห้องที่ตัวเองอยู่)
- * ถ้าข้อสอบตั้ง IP restriction ไว้ จะตรวจ client IP ด้วย (เฉพาะตอน "เข้าทำ" — ดูรายละเอียดข้อสอบ/เริ่มทำ)
+ * ข้อสอบที่นักเรียนคนนี้มีสิทธิ์ทำ (เปิดสอบแล้ว + ถูก assign เข้าห้องที่ตัวเองอยู่ + อยู่ในช่วงเวลา + ผ่าน IP restriction)
+ * รองรับกรณีนร.อยู่หลายห้องที่ได้รับมอบหมาย: เลือกห้องที่เปิดให้ทำอยู่ตอนนี้ (หน้าต่างกว้างสุดก่อน)
  */
 export async function getExamForStudent(examId, studentId, include, { clientIp } = {}) {
-  // ต้อง include assignments + classroom.enrollments เสมอ เพื่อตรวจสิทธิ์ด้านล่าง
+  const callerAssignments = include?.assignments;
+  const assignmentsInclude = callerAssignments
+    ? {
+        ...callerAssignments,
+        include: {
+          ...callerAssignments.include,
+          classroom: {
+            ...callerAssignments.include?.classroom,
+            include: {
+              ...callerAssignments.include?.classroom?.include,
+              enrollments: { where: { studentId }, select: { studentId: true } },
+            },
+          },
+        },
+      }
+    : {
+        include: {
+          classroom: {
+            include: {
+              enrollments: { where: { studentId }, select: { studentId: true } },
+            },
+          },
+        },
+      };
+
   const exam = await prisma.exam.findUnique({
     where: { id: examId },
     include: {
       ...include,
-      assignments: { include: { classroom: { include: { enrollments: true } } } },
+      assignments: assignmentsInclude,
     },
   });
   if (!exam) throw ApiError.notFound('ไม่พบข้อสอบ');
   if (exam.status !== 'PUBLISHED') throw ApiError.forbidden('ข้อสอบนี้ยังไม่เปิดให้ทำ');
 
+  const enrolledAssignments = exam.assignments.filter(
+    (item) => (item.classroom?.enrollments?.length ?? 0) > 0,
+  );
+  if (enrolledAssignments.length === 0) {
+    throw ApiError.forbidden('คุณไม่ได้อยู่ในห้องเรียนที่ได้รับมอบหมายข้อสอบนี้');
+  }
+
   const now = new Date();
-  const assignment = exam.assignments.find((item) =>
-    item.classroom.enrollments.some((enrollment) => enrollment.studentId === studentId),
+  const openAssignments = enrolledAssignments.filter(
+    (item) =>
+      (!item.availableFrom || now >= item.availableFrom) && (!item.availableTo || now <= item.availableTo),
   );
 
-  if (!assignment) throw ApiError.forbidden('คุณไม่ได้อยู่ในห้องเรียนที่ได้รับมอบหมายข้อสอบนี้');
-  if (assignment.availableFrom && now < assignment.availableFrom)
-    throw ApiError.forbidden('ยังไม่ถึงเวลาทำข้อสอบ');
-  if (assignment.availableTo && now > assignment.availableTo) throw ApiError.forbidden('เลยเวลาทำข้อสอบแล้ว');
+  if (openAssignments.length === 0) {
+    const notYetOpen = enrolledAssignments.find((item) => item.availableFrom && now < item.availableFrom);
+    if (notYetOpen) throw ApiError.forbidden('ยังไม่ถึงเวลาทำข้อสอบ');
+    throw ApiError.forbidden('เลยเวลาทำข้อสอบแล้ว');
+  }
+
   if (!isIpAllowed(clientIp, exam.allowedIpRanges)) {
     throw ApiError.forbidden('เครื่องนี้ไม่ได้รับอนุญาตให้ทำข้อสอบชุดนี้ (จำกัด IP) กรุณาเชื่อมต่อผ่านเครือข่ายที่กำหนด');
   }
+
+  // เลือกการมอบหมายที่ปิดช้าที่สุด (null = ไม่จำกัดเวลาปิด) เผื่อใช้จำกัด expiresAt ตอนเริ่มทำ
+  openAssignments.sort((a, b) => {
+    const aEnd = a.availableTo ? a.availableTo.getTime() : Number.POSITIVE_INFINITY;
+    const bEnd = b.availableTo ? b.availableTo.getTime() : Number.POSITIVE_INFINITY;
+    return bEnd - aEnd;
+  });
+  Object.defineProperty(exam, 'activeAssignment', {
+    value: openAssignments[0],
+    enumerable: false,
+    configurable: true,
+  });
 
   return exam;
 }

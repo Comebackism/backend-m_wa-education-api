@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
 import { authenticate, studentOnly, teacherOnly } from '../middleware/auth.js';
+import { joinClassroomLimiter } from '../middleware/rateLimit.js';
 import { uploadSingleFile } from '../middleware/upload.js';
 import { idParams, uuid, booleanQuery, withPagination } from '../validators/common.js';
 import { ApiError } from '../lib/errors.js';
@@ -20,6 +21,7 @@ const createClassroomBody = z.object({
 router.post(
   '/join',
   studentOnly,
+  joinClassroomLimiter,
   validate({ body: z.object({ joinCode: z.string().trim().min(4).max(20) }) }),
   async (req, res) => {
     const classroom = await classroomService.joinClassroom(req.user.id, req.body.joinCode);
@@ -58,9 +60,20 @@ router.get('/:classroomId', validate({ params: classroomIdParams }), async (req,
   res.json({ classroom });
 });
 
+const updateClassroomBody = z
+  .object({
+    name: z.string().trim().min(1).max(200).optional(),
+    courseId: uuid.nullish(),
+    regenerateJoinCode: z.boolean().optional(),
+  })
+  .refine(
+    (data) => data.name !== undefined || data.courseId !== undefined || data.regenerateJoinCode === true,
+    { message: 'ต้องระบุข้อมูลที่ต้องการแก้ไขอย่างน้อย 1 ฟิลด์' },
+  );
+
 router.patch(
   '/:classroomId',
-  validate({ params: classroomIdParams, body: z.object({ name: z.string().trim().min(1).max(200) }) }),
+  validate({ params: classroomIdParams, body: updateClassroomBody }),
   async (req, res) => {
     const classroom = await classroomService.updateClassroom(req.user, req.params.classroomId, req.body);
     res.json({ classroom });

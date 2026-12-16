@@ -33,7 +33,7 @@ export async function listCourses(teacherId, { q, page, limit } = {}) {
       prisma.course.findMany({
         where,
         include: { _count: { select: { classrooms: true, exams: true } } },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         ...pageArgs,
       }),
     () => prisma.course.count({ where }),
@@ -45,7 +45,7 @@ export async function getCourseDetail(teacherId, courseId) {
   const classrooms = await prisma.classroom.findMany({
     where: { courseId },
     include: { _count: { select: { enrollments: true } } },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
   });
   return { ...course, classrooms };
 }
