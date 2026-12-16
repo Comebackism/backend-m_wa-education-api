@@ -1,5 +1,7 @@
 import { isIP } from 'node:net';
 
+import { trustProxyEnabled } from '../config/env.js';
+
 /**
  * ตรวจ IP/CIDR allowlist สำหรับ "จำกัดเครื่องที่เข้าทำข้อสอบ" (IP restriction)
  *
@@ -227,8 +229,25 @@ export function normalizeIpRules(rules) {
   return result;
 }
 
-/** ดึง client IP จาก request (ใช้ req.ip ของ Express — ถูกต้องตาม trust proxy ที่ตั้งไว้) */
-export function getClientIp(req) {
-  const ip = req?.ip ?? req?.socket?.remoteAddress ?? '';
+/** header ที่ Cloudflare / Cloudflare Tunnel ใส่มาให้ (IP จริงของผู้เรียก) */
+export const CF_CONNECTING_IP_HEADER = 'cf-connecting-ip';
+
+/**
+ * ดึง client IP จาก request
+ * - ปกติใช้ `req.ip` ของ Express (ถูกต้องตาม `trust proxy` ที่ตั้งไว้)
+ * - ถ้าเปิด `TRUST_PROXY` และมี header `CF-Connecting-IP` (Cloudflare Tunnel)
+ *   จะใช้ค่านั้นเพราะแม่นกว่า `req.ip` ที่อาจเป็น IP ของ proxy ในเครื่อง
+ * - ถ้าปิด `TRUST_PROXY` จะ **ไม่สนใจ** header นี้ (กัน client ปลอม header เอง)
+ */
+export function getClientIp(req, { trustProxy = trustProxyEnabled } = {}) {
+  if (!req) return '';
+
+  if (trustProxy) {
+    const header = req.headers?.[CF_CONNECTING_IP_HEADER];
+    const forwarded = Array.isArray(header) ? header[0] : header;
+    if (typeof forwarded === 'string' && forwarded.trim() !== '') return forwarded.trim();
+  }
+
+  const ip = req.ip ?? req.socket?.remoteAddress ?? '';
   return typeof ip === 'string' ? ip : '';
 }

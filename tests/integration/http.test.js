@@ -4,7 +4,15 @@ import jwt from 'jsonwebtoken';
 
 import { disconnectDatabase, prisma, resetDatabase } from '../helpers/db.js';
 import { startTestServer } from '../helpers/http.js';
-import { createClassroom, createTeacher, uniqueEmail } from '../helpers/fixtures.js';
+import {
+  createClassroom,
+  createTeacher,
+  uniqueEmail,
+  DEFAULT_PASSWORD,
+  createPublishedExam,
+  createStudent,
+  enroll,
+} from '../helpers/fixtures.js';
 import { toCsvRows } from '../helpers/csv.js';
 import { env } from '../../src/config/env.js';
 import { STUDENT_IMPORT_HEADERS } from '../../src/lib/studentImport.js';
@@ -358,6 +366,38 @@ describe('เส้นทางหลักของนักเรียนผ�
     const direct = await server.client.get(`/api/my/results/${submissionId}`, { token });
     assert.equal(direct.status, 403);
   });
+
+  it('IP restriction อ่าน CF-Connecting-IP (กรณีรันหลัง Cloudflare Tunnel)', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher, { joinCode: 'CFIP01' });
+    const { exam } = await createPublishedExam(teacher, classroom);
+    await prisma.exam.update({ where: { id: exam.id }, data: { allowedIpRanges: ['203.0.113.0/24'] } });
+
+    const student = await createStudent();
+    await enroll(student, classroom);
+    const login = await server.client.post('/api/auth/login', {
+      email: student.email,
+      password: DEFAULT_PASSWORD,
+      role: 'STUDENT',
+    });
+    assert.equal(login.status, 200);
+    const token = login.data.accessToken;
+
+    // IP จริงจาก Cloudflare อยู่ในช่วงที่อนุญาต → เข้าได้
+    const allowed = await server.client.get(`/api/my/exams/${exam.id}`, {
+      token,
+      headers: { 'CF-Connecting-IP': '203.0.113.9' },
+    });
+    assert.equal(allowed.status, 200);
+
+    // นอกช่วง → 403 แม้ socket จะมาจาก 127.0.0.1
+    const blocked = await server.client.get(`/api/my/exams/${exam.id}`, {
+      token,
+      headers: { 'CF-Connecting-IP': '198.51.100.1' },
+    });
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.data.error.message, /จำกัด IP/);
+  });
 });
 
 describe('เส้นทางครู: ข้อสอบและตรวจผ่าน HTTP', () => {
@@ -412,6 +452,18 @@ describe('เส้นทางครู: ข้อสอบและตรว�
     const res = await server.client.get('/api/exams/request-ip', { token: accessToken });
     assert.equal(res.status, 200);
     assert.ok('normalizedIp' in res.data);
+  });
+
+  it('IP: /api/exams/request-ip อ่าน CF-Connecting-IP เมื่ออยู่หลัง tunnel', async () => {
+    const { accessToken } = await registerTeacher(uniqueEmail('teacher'));
+    const res = await server.client.get('/api/exams/request-ip', {
+      token: accessToken,
+      headers: { 'CF-Connecting-IP': '203.0.113.9' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.ip, '203.0.113.9');
+    assert.equal(res.data.normalizedIp, '203.0.113.9');
+    assert.equal(res.data.version, 4);
   });
 
   it('validation: สร้างข้อสอบไม่มีชื่อ → 400', async () => {

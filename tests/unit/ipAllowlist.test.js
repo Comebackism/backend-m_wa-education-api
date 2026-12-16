@@ -223,4 +223,40 @@ describe('getClientIp', () => {
     assert.equal(getClientIp({}), '');
     assert.equal(getClientIp({ ip: 123 }), '');
   });
+
+  it('เปิด trust proxy + มี CF-Connecting-IP → ใช้ header นั้น (ตัดช่องว่าง)', () => {
+    assert.equal(
+      getClientIp(
+        { ip: '127.0.0.1', headers: { 'cf-connecting-ip': ' 203.0.113.9 ' } },
+        { trustProxy: true },
+      ),
+      '203.0.113.9',
+    );
+  });
+
+  it('header เป็น array → ใช้อันแรก', () => {
+    assert.equal(
+      getClientIp({ headers: { 'cf-connecting-ip': ['198.51.100.7', '10.0.0.1'] } }, { trustProxy: true }),
+      '198.51.100.7',
+    );
+  });
+
+  it('ปิด trust proxy → ไม่สนใจ header (กัน client ปลอม IP)', () => {
+    assert.equal(
+      getClientIp({ ip: '127.0.0.1', headers: { 'cf-connecting-ip': '203.0.113.9' } }, { trustProxy: false }),
+      '127.0.0.1',
+    );
+  });
+
+  it('header ว่าง/ไม่ใช่สตริง หรือไม่มี headers → ถอยไปใช้ req.ip', () => {
+    assert.equal(
+      getClientIp({ ip: '127.0.0.1', headers: { 'cf-connecting-ip': '   ' } }, { trustProxy: true }),
+      '127.0.0.1',
+    );
+    assert.equal(
+      getClientIp({ ip: '127.0.0.1', headers: { 'cf-connecting-ip': 123 } }, { trustProxy: true }),
+      '127.0.0.1',
+    );
+    assert.equal(getClientIp({ ip: '127.0.0.1' }, { trustProxy: true }), '127.0.0.1');
+  });
 });

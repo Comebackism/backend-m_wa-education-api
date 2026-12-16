@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
 import { authenticate, studentOnly } from '../middleware/auth.js';
 import { idParams, uuid, withPagination } from '../validators/common.js';
+import { getClientIp } from '../lib/ipAllowlist.js';
 import * as examService from '../services/exam.service.js';
 import * as submissionService from '../services/submission.service.js';
 import * as resultService from '../services/result.service.js';
@@ -31,7 +32,9 @@ router.get('/exams', validate({ query: withPagination() }), async (req, res) => 
 
 // รายละเอียดข้อสอบ (ไม่มีเฉลย) — ตรวจ IP restriction ด้วยถ้าข้อสอบตั้งไว้
 router.get('/exams/:examId', validate({ params: idParams('examId') }), async (req, res) => {
-  const exam = await examService.getStudentExamDetail(req.params.examId, req.user.id, { clientIp: req.ip });
+  const exam = await examService.getStudentExamDetail(req.params.examId, req.user.id, {
+    clientIp: getClientIp(req),
+  });
   res.json({ exam });
 });
 
@@ -42,7 +45,7 @@ router.post(
   async (req, res) => {
     const submission = await submissionService.startSubmission(req.params.examId, req.user.id, {
       displayMode: req.body.displayMode,
-      clientIp: req.ip,
+      clientIp: getClientIp(req),
     });
     res.status(201).json({ submission });
   },
