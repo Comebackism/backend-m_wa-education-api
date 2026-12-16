@@ -19,7 +19,9 @@ export const RealtimeEvent = {
   SUBMISSION_GRADED: 'submission:graded',
   /** ครูกด "ส่งผลไปให้นักเรียน" → แจ้งนักเรียนคนนั้นว่าดูผลได้แล้ว */
   RESULT_RELEASED: 'result:released',
-  /** event ที่ client → server */
+  /** ตอบกลับ ping จาก client (เมื่อไม่ได้ส่ง ack callback) */
+  PONG: 'pong',
+  /** @deprecated ใช้ RealtimeClientEvent.PING แทน (client → server) */
   PING: 'ping',
 };
 

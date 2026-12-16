@@ -1,13 +1,27 @@
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 
 import { query, validate } from '../../src/middleware/validate.js';
-import { requireRole, studentOnly, teacherOnly } from '../../src/middleware/auth.js';
+import {
+  createAuthenticate,
+  extractBearerToken,
+  requireRole,
+  studentOnly,
+  teacherOnly,
+} from '../../src/middleware/auth.js';
 import { errorHandler, notFoundHandler } from '../../src/middleware/error.js';
 import { ApiError } from '../../src/lib/errors.js';
+import { signAccessToken, signRefreshToken } from '../../src/lib/jwt.js';
+import { createShutdown } from '../../src/server.js';
 
-/** เทสต์ middleware ที่ไม่ต้องใช้ DB: validate / requireRole / error handler */
+/** เทสต์ middleware ที่ไม่ต้องใช้ DB: validate / auth / requireRole / error handler / production app / shutdown */
+
+const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 function makeRes() {
   const res = {
@@ -111,10 +125,14 @@ describe('requireRole / teacherOnly / studentOnly', () => {
     );
   });
 
-  it('บทบาทไม่ตรง → 403', () => {
+  it('บทบาทไม่ตรง → 403 และข้อความไม่มีช่องว่างนำหน้า', () => {
     assert.throws(
       () => requireRole('TEACHER')({ user: { role: 'STUDENT' } }, makeRes(), mock.fn()),
-      (error) => error.statusCode === 403,
+      (error) => {
+        assert.equal(error.statusCode, 403);
+        assert.equal(/^\s/.test(error.message), false);
+        return true;
+      },
     );
   });
 
@@ -169,7 +187,7 @@ describe('errorHandler', () => {
     assert.equal(res.body.error.details, undefined);
   });
 
-  it('Prisma P2002 → 409 CONFLICT', () => {
+  it('Prisma P2002 → 409 CONFLICT และไม่เปิดเผย err.meta.target', () => {
     const res = makeRes();
     errorHandler(
       { name: 'PrismaClientKnownRequestError', code: 'P2002', meta: { target: ['email'] } },
@@ -178,7 +196,8 @@ describe('errorHandler', () => {
       mock.fn(),
     );
     assert.equal(res.statusCode, 409);
-    assert.match(res.body.error.message, /email/);
+    assert.equal(res.body.error.code, 'CONFLICT');
+    assert.doesNotMatch(res.body.error.message, /email/);
   });
 
   it('Prisma P2025 → 404 / P2003 → 409', () => {
@@ -191,11 +210,21 @@ describe('errorHandler', () => {
     assert.equal(conflict.statusCode, 409);
   });
 
-  it('JSON เพี้ยน → 400', () => {
-    const res = makeRes();
-    errorHandler({ type: 'entity.parse.failed' }, {}, res, mock.fn());
-    assert.equal(res.statusCode, 400);
-    assert.equal(res.body.error.code, 'BAD_REQUEST');
+  it('JSON เพี้ยน → 400, payload ใหญ่เกิน → 413, encoding ไม่รองรับ → 415', () => {
+    const parseRes = makeRes();
+    errorHandler({ type: 'entity.parse.failed' }, {}, parseRes, mock.fn());
+    assert.equal(parseRes.statusCode, 400);
+    assert.equal(parseRes.body.error.code, 'BAD_REQUEST');
+
+    const largeRes = makeRes();
+    errorHandler({ type: 'entity.too.large' }, {}, largeRes, mock.fn());
+    assert.equal(largeRes.statusCode, 413);
+    assert.equal(largeRes.body.error.code, 'PAYLOAD_TOO_LARGE');
+
+    const encodingRes = makeRes();
+    errorHandler({ type: 'encoding.unsupported' }, {}, encodingRes, mock.fn());
+    assert.equal(encodingRes.statusCode, 415);
+    assert.equal(encodingRes.body.error.code, 'UNSUPPORTED_MEDIA_TYPE');
   });
 
   it('error ที่ไม่รู้จัก → 500 (โหมดเทสต์เห็นข้อความจริง)', () => {
@@ -209,5 +238,205 @@ describe('errorHandler', () => {
     assert.equal(res.statusCode, 500);
     assert.equal(res.body.error.code, 'INTERNAL_ERROR');
     assert.equal(res.body.error.message, 'พัง');
+  });
+});
+
+describe('extractBearerToken & authenticate', () => {
+  it('extractBearerToken แยก token ได้ถูกและปฏิเสธรูปแบบผิด', () => {
+    assert.equal(extractBearerToken('Bearer abc.def.ghi'), 'abc.def.ghi');
+    assert.equal(extractBearerToken('bearer  token-1 '), 'token-1');
+    assert.equal(extractBearerToken('Basic abc'), null);
+    assert.equal(extractBearerToken('Bearer   '), null);
+    assert.equal(extractBearerToken('Bearer a b'), null);
+    assert.equal(extractBearerToken(null), null);
+  });
+
+  it('authenticate ปฏิเสธเมื่อไม่มี token, token ผิด, เป็น refresh token, หรือผู้ใช้ถูกระงับ', async () => {
+    const auth = createAuthenticate({
+      findUser: async () => ({ id: 'u1', role: 'TEACHER', email: 't@x.com', isActive: false }),
+    });
+
+    await assert.rejects(
+      () => auth({ headers: {} }, makeRes(), mock.fn()),
+      (e) => e.statusCode === 401,
+    );
+    await assert.rejects(
+      () => auth({ headers: { authorization: 'Bearer invalid' } }, makeRes(), mock.fn()),
+      (e) => e.statusCode === 401,
+    );
+
+    const refresh = signRefreshToken({ id: 'u1', role: 'TEACHER' });
+    await assert.rejects(
+      () => auth({ headers: { authorization: `Bearer ${refresh}` } }, makeRes(), mock.fn()),
+      (e) => e.statusCode === 401,
+    );
+
+    const access = signAccessToken({ id: 'u1', role: 'TEACHER', email: 't@x.com' });
+    await assert.rejects(
+      () => auth({ headers: { authorization: `Bearer ${access}` } }, makeRes(), mock.fn()),
+      (e) => e.statusCode === 401,
+    );
+  });
+
+  it('authenticate แนบ req.user และ req.tokenPayload เมื่อ token และบัญชีถูกต้อง', async () => {
+    const user = { id: 'u1', role: 'TEACHER', email: 't@x.com', isActive: true };
+    const auth = createAuthenticate({ findUser: async (id) => (id === 'u1' ? user : null) });
+    const req = { headers: { authorization: `Bearer ${signAccessToken(user)}` } };
+    const next = mock.fn();
+    await auth(req, makeRes(), next);
+    assert.equal(req.user, user);
+    assert.equal(req.tokenPayload.sub, 'u1');
+    assert.equal(next.mock.callCount(), 1);
+  });
+});
+
+describe('NODE_ENV=production app & errorHandler', () => {
+  it('ซ่อน error message/stack, ปิด docs, ปิด x-powered-by และไม่ส่ง Access-Control-Allow-Credentials', async () => {
+    const script = `
+      import { createApp } from './src/app.js';
+      import { errorHandler } from './src/middleware/error.js';
+      const app = createApp();
+      const server = app.listen(0);
+      await new Promise((r) => server.once('listening', r));
+      const base = 'http://127.0.0.1:' + server.address().port;
+      const health = await fetch(base + '/health', { headers: { Origin: 'https://app.example.com' } });
+      const docs = await fetch(base + '/api/docs/openapi.json');
+      let boomStatus = 0;
+      let boomBody = null;
+      const fakeRes = {
+        status(code) { boomStatus = code; return this; },
+        json(body) { boomBody = body; return this; },
+      };
+      const origErr = console.error;
+      console.error = () => {};
+      errorHandler(new Error('secret-db-detail'), {}, fakeRes, () => {});
+      console.error = origErr;
+      const result = {
+        poweredBy: health.headers.get('x-powered-by'),
+        allowOrigin: health.headers.get('access-control-allow-origin'),
+        allowCreds: health.headers.get('access-control-allow-credentials'),
+        docsStatus: docs.status,
+        boomStatus,
+        boomBody,
+      };
+      console.log('RESULT:' + JSON.stringify(result));
+      await new Promise((r) => server.close(r));
+    `;
+
+    const res = await new Promise((resolve, reject) => {
+      const proc = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: projectRoot,
+        env: {
+          DOTENV_CONFIG_PATH: path.join(tmpdir(), 'wa-edu-nonexistent.env'),
+          NODE_ENV: 'production',
+          DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/wa_education_test?schema=public',
+          JWT_ACCESS_SECRET: 'prod-access-secret-0123456789abcdef',
+          JWT_REFRESH_SECRET: 'prod-refresh-secret-0123456789abcdef',
+          CORS_ORIGIN: 'https://app.example.com',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      proc.stdout.on('data', (c) => {
+        stdout += c.toString();
+      });
+      proc.stderr.on('data', (c) => {
+        stderr += c.toString();
+      });
+      const timer = setTimeout(() => {
+        proc.kill();
+        reject(new Error('production app test timed out'));
+      }, 15_000);
+      proc.on('exit', (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+      proc.on('error', reject);
+    });
+
+    assert.equal(res.code, 0, res.stderr);
+    const resultLine = res.stdout.split(/\r?\n/).find((line) => line.startsWith('RESULT:'));
+    assert.ok(resultLine, `missing RESULT line in stdout:\n${res.stdout}`);
+    const data = JSON.parse(resultLine.slice('RESULT:'.length));
+    assert.equal(data.poweredBy, null);
+    assert.equal(data.allowOrigin, 'https://app.example.com');
+    assert.equal(data.allowCreds, null);
+    assert.equal(data.docsStatus, 404);
+    assert.equal(data.boomStatus, 500);
+    assert.equal(data.boomBody.error.code, 'INTERNAL_ERROR');
+    assert.equal(data.boomBody.error.stack, undefined);
+    assert.doesNotMatch(data.boomBody.error.message, /secret-db-detail/);
+  });
+});
+
+describe('server createShutdown', () => {
+  it('ปิด realtime, HTTP server (ถ้ายัง listening), Prisma และ exit(0) — และทำงานครั้งเดียวเมื่อเรียกซ้ำ', async () => {
+    const calls = [];
+    const fakeServer = {
+      listening: true,
+      closeIdleConnections() {
+        calls.push('closeIdle');
+      },
+      close(cb) {
+        calls.push('serverClose');
+        this.listening = false;
+        cb();
+      },
+    };
+    const exit = mock.fn();
+    const logSpy = mock.method(console, 'log', () => {});
+    try {
+      const shutdown = createShutdown({
+        server: fakeServer,
+        closeIo: async () => {
+          calls.push('closeIo');
+        },
+        disconnect: async () => {
+          calls.push('disconnect');
+        },
+        exit,
+      });
+
+      await shutdown('SIGTERM');
+      await shutdown('SIGINT');
+    } finally {
+      logSpy.mock.restore();
+    }
+
+    assert.deepEqual(calls, ['closeIo', 'closeIdle', 'serverClose', 'disconnect']);
+    assert.equal(exit.mock.callCount(), 1);
+    assert.equal(exit.mock.calls[0].arguments[0], 0);
+  });
+
+  it('ข้าม server.close เมื่อ closeIo ปิด server ไปแล้ว และบังคับ exit(1) เมื่อค้างเกิน timeout', async () => {
+    const exitSkipped = mock.fn();
+    const closeSpy = mock.fn();
+    const logSpy = mock.method(console, 'log', () => {});
+    try {
+      const shutdownClean = createShutdown({
+        server: { listening: false, close: closeSpy },
+        closeIo: async () => {},
+        disconnect: async () => {},
+        exit: exitSkipped,
+      });
+      await shutdownClean('SIGINT');
+      assert.equal(closeSpy.mock.callCount(), 0);
+      assert.equal(exitSkipped.mock.calls[0].arguments[0], 0);
+
+      const exitTimeout = mock.fn();
+      const shutdownHang = createShutdown({
+        server: { listening: true, close() {} },
+        closeIo: async () => {},
+        disconnect: async () => {},
+        exit: exitTimeout,
+        timeoutMs: 25,
+      });
+      shutdownHang('SIGTERM');
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(exitTimeout.mock.calls[0].arguments[0], 1);
+    } finally {
+      logSpy.mock.restore();
+    }
   });
 });

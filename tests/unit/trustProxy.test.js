@@ -27,13 +27,22 @@ describe('isValidTrustProxy', () => {
     assert.equal(isValidTrustProxy('linklocal, uniquelocal'), true);
     assert.equal(isValidTrustProxy('10.0.0.0/8'), true);
     assert.equal(isValidTrustProxy('192.168.1.1, ::1'), true);
+    assert.equal(isValidTrustProxy('2001:db8::/32, ::ffff:192.168.1.0/120'), true);
   });
 
-  it('ค่าที่ไม่รู้จัก/ว่าง/ไม่ใช่สตริง → ไม่รับ', () => {
+  it('ค่าที่ไม่รู้จัก/ว่าง/ไม่ใช่สตริง/IP หรือ prefix ผิดรูปแบบ → ไม่รับ', () => {
     assert.equal(isValidTrustProxy(''), false);
     assert.equal(isValidTrustProxy('   '), false);
     assert.equal(isValidTrustProxy('zzz'), false);
     assert.equal(isValidTrustProxy('1.2.3.4,'), false);
+    assert.equal(isValidTrustProxy('...'), false);
+    assert.equal(isValidTrustProxy('///'), false);
+    assert.equal(isValidTrustProxy('1.2.3.4/99'), false);
+    assert.equal(isValidTrustProxy('1.2.3.4/abc'), false);
+    assert.equal(isValidTrustProxy('1.2.3.4/24/8'), false);
+    assert.equal(isValidTrustProxy('2001:db8::/129'), false);
+    assert.equal(isValidTrustProxy('999.1.1.1'), false);
+    assert.equal(isValidTrustProxy('010.0.0.1'), false);
     assert.equal(isValidTrustProxy(123), false);
     assert.equal(isValidTrustProxy(undefined), false);
   });

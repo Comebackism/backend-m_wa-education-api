@@ -96,14 +96,33 @@ describe('parseIpRule', () => {
     assert.equal(rule.prefix, 24);
   });
 
-  it('แปลง CIDR ของ IPv6', () => {
+  it('แปลง CIDR ของ IPv6 และ IPv4-mapped IPv6 อย่างถูกต้องตามจำนวนบิต', () => {
     const rule = parseIpRule('2001:db8::/32');
     assert.equal(rule.version, 6);
     assert.equal(rule.prefix, 32);
+
+    // ::ffff:192.168.1.0/120 → ยุบเป็น IPv4 /24 (120 - 96 = 24)
+    const mapped120 = parseIpRule('::ffff:192.168.1.0/120');
+    assert.equal(mapped120.version, 4);
+    assert.equal(mapped120.prefix, 24);
+
+    // ::ffff:192.168.1.0/24 → prefix < 96 ต้องคงเป็น IPv6 /24 ไม่ใช่ IPv4 /24
+    const mapped24 = parseIpRule('::ffff:192.168.1.0/24');
+    assert.equal(mapped24.version, 6);
+    assert.equal(mapped24.prefix, 24);
   });
 
   it('ปฏิเสธรูปแบบ/ขอบเขตที่ไม่ถูกต้อง', () => {
-    for (const value of ['', '  ', 'abc', '10.0.0.0/33', '10.0.0.0/999', '10.0.0.0/abc', '10.0.0.0/-1']) {
+    for (const value of [
+      '',
+      '  ',
+      'abc',
+      '10.0.0.0/33',
+      '10.0.0.0/999',
+      '10.0.0.0/abc',
+      '10.0.0.0/-1',
+      '::ffff:192.168.1.0/129',
+    ]) {
       assert.equal(parseIpRule(value), null, `ควรเป็น null: "${value}"`);
     }
   });
@@ -140,8 +159,12 @@ describe('isIpAllowed', () => {
     assert.equal(isIpAllowed('192.168.1.1', ['2001:db8::/32']), false);
   });
 
-  it('IPv4-mapped ถูกกฎ IPv4 จับได้', () => {
+  it('IPv4-mapped ถูกกฎ IPv4 จับได้ และกฎ ::ffff:/120 จับได้โดยไม่สับสนกับ ::ffff:/24', () => {
     assert.equal(isIpAllowed('::ffff:192.168.1.5', ['192.168.1.0/24']), true);
+    assert.equal(isIpAllowed('192.168.1.5', ['::ffff:192.168.1.0/120']), true);
+    assert.equal(isIpAllowed('::ffff:192.168.1.5', ['::ffff:192.168.1.0/120']), true);
+    assert.equal(isIpAllowed('192.168.2.5', ['::ffff:192.168.1.0/120']), false);
+    assert.equal(isIpAllowed('192.168.1.5', ['::ffff:192.168.1.0/24']), false);
   });
 
   it('กฎ /0 ครอบทุก IP เวอร์ชันเดียวกัน', () => {
@@ -248,13 +271,27 @@ describe('getClientIp', () => {
     );
   });
 
-  it('header ว่าง/ไม่ใช่สตริง หรือไม่มี headers → ถอยไปใช้ req.ip', () => {
+  it('header ว่าง/ไม่ใช่สตริง/ไม่ใช่ IP ที่ถูกต้อง หรือไม่มี headers → ถอยไปใช้ req.ip', () => {
     assert.equal(
       getClientIp({ ip: '127.0.0.1', headers: { 'cf-connecting-ip': '   ' } }, { trustProxy: true }),
       '127.0.0.1',
     );
     assert.equal(
       getClientIp({ ip: '127.0.0.1', headers: { 'cf-connecting-ip': 123 } }, { trustProxy: true }),
+      '127.0.0.1',
+    );
+    assert.equal(
+      getClientIp(
+        { ip: '127.0.0.1', headers: { 'cf-connecting-ip': 'spoofed-not-ip' } },
+        { trustProxy: true },
+      ),
+      '127.0.0.1',
+    );
+    assert.equal(
+      getClientIp(
+        { ip: '127.0.0.1', headers: { 'cf-connecting-ip': '1.2.3.4, 5.6.7.8' } },
+        { trustProxy: true },
+      ),
       '127.0.0.1',
     );
     assert.equal(getClientIp({ ip: '127.0.0.1' }, { trustProxy: true }), '127.0.0.1');

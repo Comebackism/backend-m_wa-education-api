@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 
-import { trustProxyEnabled } from '../config/env.js';
+import { trustCloudflare } from '../config/env.js';
 
 /**
  * ตรวจ IP/CIDR allowlist สำหรับ "จำกัดเครื่องที่เข้าทำข้อสอบ" (IP restriction)
@@ -78,19 +78,13 @@ function prefixMask(bits, prefix) {
   return ((1n << BigInt(prefix)) - 1n) << BigInt(bits - prefix);
 }
 
-/** แปลง IP เดี่ยว → { version, value, bits } หรือ null ถ้ารูปแบบไม่ถูกต้อง */
-export function normalizeIp(raw) {
+/** แปลง IP ดิบก่อนยุบ IPv4-mapped (ใช้ตอนตรวจ prefix CIDR ของ IPv6 ให้ตรงบิตจริง) */
+function parseRawIp(raw) {
   if (typeof raw !== 'string') return null;
 
   let text = raw.trim();
   if (text === '') return null;
   if (text.startsWith('[') && text.endsWith(']')) text = text.slice(1, -1);
-
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(text);
-  if (mapped) {
-    const value = parseIpv4(mapped[1]);
-    return value === null ? null : { version: 4, value, bits: IPV4_BITS };
-  }
 
   const kind = isIP(text);
   if (kind === 4) {
@@ -100,13 +94,21 @@ export function normalizeIp(raw) {
 
   if (kind === 6) {
     const value = parseIpv6(text);
-    if (value === null) return null;
-    // IPv4-mapped (::ffff:0:0/96) → มองเป็น IPv4 เพื่อให้กฎ IPv4 จับได้
-    if (value >> 32n === 0xffffn) return { version: 4, value: value & 0xffffffffn, bits: IPV4_BITS };
-    return { version: 6, value, bits: IPV6_BITS };
+    return value === null ? null : { version: 6, value, bits: IPV6_BITS };
   }
 
   return null;
+}
+
+/** แปลง IP เดี่ยว → { version, value, bits } หรือ null ถ้ารูปแบบไม่ถูกต้อง */
+export function normalizeIp(raw) {
+  const ip = parseRawIp(raw);
+  if (!ip) return null;
+  // IPv4-mapped (::ffff:0:0/96) → มองเป็น IPv4 เพื่อให้กฎ IPv4 จับได้
+  if (ip.version === 6 && ip.value >> 32n === 0xffffn) {
+    return { version: 4, value: ip.value & 0xffffffffn, bits: IPV4_BITS };
+  }
+  return ip;
 }
 
 /** แปลง IP เดี่ยว → สตริงรูปมาตรฐาน (IPv4 dotted / IPv6 ย่อ) ใช้แสดงผลให้ครู */
@@ -168,11 +170,23 @@ export function parseIpRule(raw) {
     prefix = Number(prefixText);
   }
 
-  const ip = normalizeIp(address);
+  const ip = parseRawIp(address);
   if (!ip) return null;
 
   const effective = prefix === null ? ip.bits : prefix;
   if (effective < 0 || effective > ip.bits) return null;
+
+  // ::ffff:a.b.c.d/96..128 → ยุบเป็น IPv4 CIDR เพื่อจับคู่กับ IPv4 และ client ที่ถูก normalize เป็น IPv4
+  if (ip.version === 6 && ip.value >> 32n === 0xffffn && effective >= 96) {
+    const ipv4Prefix = effective - 96;
+    const ipv4Value = ip.value & 0xffffffffn;
+    return {
+      version: 4,
+      bits: IPV4_BITS,
+      prefix: ipv4Prefix,
+      network: ipv4Value & prefixMask(IPV4_BITS, ipv4Prefix),
+    };
+  }
 
   return {
     version: ip.version,
@@ -239,13 +253,16 @@ export const CF_CONNECTING_IP_HEADER = 'cf-connecting-ip';
  *   จะใช้ค่านั้นเพราะแม่นกว่า `req.ip` ที่อาจเป็น IP ของ proxy ในเครื่อง
  * - ถ้าปิด `TRUST_PROXY` จะ **ไม่สนใจ** header นี้ (กัน client ปลอม header เอง)
  */
-export function getClientIp(req, { trustProxy = trustProxyEnabled } = {}) {
+export function getClientIp(req, { trustProxy = trustCloudflare } = {}) {
   if (!req) return '';
 
   if (trustProxy) {
     const header = req.headers?.[CF_CONNECTING_IP_HEADER];
     const forwarded = Array.isArray(header) ? header[0] : header;
-    if (typeof forwarded === 'string' && forwarded.trim() !== '') return forwarded.trim();
+    if (typeof forwarded === 'string') {
+      const candidate = forwarded.trim();
+      if (candidate !== '' && isIP(candidate) !== 0) return candidate;
+    }
   }
 
   const ip = req.ip ?? req.socket?.remoteAddress ?? '';

@@ -2,6 +2,7 @@ import { Server } from 'socket.io';
 import { corsOrigins, env } from '../config/env.js';
 import { verifyAccessToken } from '../lib/jwt.js';
 import { prisma } from '../lib/prisma.js';
+import { extractBearerToken } from '../middleware/auth.js';
 import { RealtimeClientEvent, RealtimeEvent, Room } from './events.js';
 
 /**
@@ -14,53 +15,99 @@ import { RealtimeClientEvent, RealtimeEvent, Room } from './events.js';
  *   โดย REST ยังทำงานปกติทุก endpoint
  */
 
+const MAX_TIMER_MS = 2_147_483_647;
+
 let io = null;
 
-export function initRealtime(httpServer) {
+const defaultFindUser = (id) =>
+  prisma.user.findUnique({
+    where: { id },
+    select: { id: true, role: true, email: true, isActive: true },
+  });
+
+async function verifyActiveAccessSocket(token, findUser) {
+  let payload;
+  try {
+    payload = verifyAccessToken(token);
+  } catch {
+    return { error: 'UNAUTHORIZED: token ไม่ถูกต้องหรือหมดอายุ' };
+  }
+
+  if (payload.type !== 'access') {
+    return { error: 'UNAUTHORIZED: ต้องใช้ access token เท่านั้น' };
+  }
+
+  let user;
+  try {
+    user = await findUser(payload.sub);
+  } catch {
+    return { error: 'INTERNAL: ตรวจสอบบัญชีไม่สำเร็จ' };
+  }
+
+  if (!user || !user.isActive) {
+    return { error: 'UNAUTHORIZED: ไม่พบผู้ใช้ หรือบัญชีถูกระงับการใช้งาน' };
+  }
+
+  return { user, payload };
+}
+
+export function initRealtime(httpServer, { findUser = defaultFindUser } = {}) {
   io = new Server(httpServer, {
     // ปิด serve client SDK จาก backend เพราะ frontend import จาก npm เอง
     serveClient: false,
-    cors: { origin: corsOrigins, credentials: true },
+    cors: { origin: corsOrigins },
   });
 
   // --- ยืนยันตัวตน (รับ token ได้ทั้ง handshake.auth.token และ Authorization: Bearer) ---
   io.use(async (socket, next) => {
     const authToken = socket.handshake.auth?.token;
-    const header = socket.handshake.headers?.authorization;
-    const bearer = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : null;
-    const token = authToken || bearer;
+    const rawAuth = typeof authToken === 'string' && authToken.trim() !== '' ? authToken.trim() : null;
+    const token = rawAuth || extractBearerToken(socket.handshake.headers?.authorization);
 
     if (!token) return next(new Error('UNAUTHORIZED: ต้องแนบ access token'));
 
-    let payload;
-    try {
-      payload = verifyAccessToken(token);
-    } catch {
-      return next(new Error('UNAUTHORIZED: token ไม่ถูกต้องหรือหมดอายุ'));
-    }
+    const result = await verifyActiveAccessSocket(token, findUser);
+    if (result.error) return next(new Error(result.error));
 
-    // เช็คกับ DB เหมือน REST: บัญชีที่ถูกปิด/ลบ ต้องต่อ socket ไม่ได้
-    let user;
-    try {
-      user = await prisma.user.findUnique({
-        where: { id: payload.sub },
-        select: { id: true, role: true, email: true, isActive: true },
-      });
-    } catch {
-      return next(new Error('INTERNAL: ตรวจสอบบัญชีไม่สำเร็จ'));
-    }
-
-    if (!user || !user.isActive) {
-      return next(new Error('UNAUTHORIZED: ไม่พบผู้ใช้ หรือบัญชีถูกระงับการใช้งาน'));
-    }
-
-    socket.user = { id: user.id, role: user.role, email: user.email };
+    socket.user = { id: result.user.id, role: result.user.role, email: result.user.email };
+    socket.data.accessToken = token;
+    socket.data.tokenExp = result.payload.exp;
     return next();
   });
 
   io.on('connection', (socket) => {
     const { id, role } = socket.user;
     const room = Room.user(id);
+
+    // ตัดการเชื่อมต่ออัตโนมัติเมื่อ access token หมดอายุ
+    let expiryTimer = null;
+    if (typeof socket.data.tokenExp === 'number') {
+      const remainingMs = socket.data.tokenExp * 1000 - Date.now();
+      if (remainingMs <= 0) {
+        socket.disconnect(true);
+        return;
+      }
+      if (remainingMs <= MAX_TIMER_MS) {
+        expiryTimer = setTimeout(() => {
+          socket.disconnect(true);
+        }, remainingMs);
+        expiryTimer.unref?.();
+      }
+    }
+
+    socket.on('disconnect', () => {
+      if (expiryTimer) clearTimeout(expiryTimer);
+    });
+
+    // ตรวจอายุ token และสถานะบัญชีซ้ำทุกครั้งที่มี event เข้ามาทาง socket
+    socket.use(async (_packet, next) => {
+      const result = await verifyActiveAccessSocket(socket.data.accessToken, findUser);
+      if (result.error) {
+        socket.disconnect(true);
+        return next(new Error(result.error));
+      }
+      return next();
+    });
 
     socket.join(room);
     socket.emit(RealtimeEvent.CONNECTED, {
@@ -74,7 +121,7 @@ export function initRealtime(httpServer) {
     socket.on(RealtimeClientEvent.PING, (ack) => {
       const payload = { pong: true, serverTime: new Date().toISOString() };
       if (typeof ack === 'function') ack(payload);
-      else socket.emit('pong', payload);
+      else socket.emit(RealtimeEvent.PONG, payload);
     });
 
     socket.on('error', (error) => {

@@ -13,6 +13,9 @@ const jsonMessage = (message) => ({
 const PROD_LOGIN_LIMIT = 10; // ครั้ง / 15 นาที
 const PROD_REGISTER_LIMIT = 20; // ครั้ง / 1 ชั่วโมง
 const PROD_CHANGE_PASSWORD_LIMIT = 10; // ครั้ง / 15 นาที
+const PROD_REFRESH_LIMIT = 30; // ครั้ง / 15 นาที
+const PROD_LOGOUT_LIMIT = 30; // ครั้ง / 15 นาที
+const PROD_JOIN_CLASSROOM_LIMIT = 10; // ครั้ง / 15 นาที
 
 /**
  * ปิด limiter เพื่อทดสอบได้ด้วย `RATE_LIMIT_DISABLED=true`
@@ -31,36 +34,81 @@ export function rateLimitKey(req) {
   return ipKeyGenerator(getClientIp(req) || 'unknown');
 }
 
+/**
+ * คีย์ของโควตาสำหรับเส้นทางที่ล็อกอินแล้ว: ผูกตาม `req.user.id` ก่อน
+ * เพื่อกันคนเดียวใช้หลาย IP ยิงรัว และกันคนทั้งห้องเรียนที่อยู่หลัง NAT เดียวกันโดนบล็อกพร้อมกัน
+ */
+export function userOrIpRateLimitKey(req) {
+  return req?.user?.id ? `user:${req.user.id}` : rateLimitKey(req);
+}
+
 /** ตัวเลือกที่ใช้ร่วมกันทุก limiter */
 const limiterOptions = {
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: rateLimitKey,
+  skip: skipWhenDisabled,
 };
 
-/** กัน brute-force ที่ endpoint login */
-export const loginLimiter = rateLimit({
-  ...limiterOptions,
+function createLimiter({
+  windowMs,
+  limit,
+  message,
+  keyGenerator = rateLimitKey,
+  skipSuccessfulRequests = false,
+}) {
+  return rateLimit({
+    ...limiterOptions,
+    windowMs,
+    limit,
+    keyGenerator,
+    skipSuccessfulRequests,
+    message: jsonMessage(message),
+  });
+}
+
+/** กัน brute-force ที่ endpoint login (นับเฉพาะคำขอที่ล็อกอินไม่สำเร็จ) */
+export const loginLimiter = createLimiter({
   windowMs: 15 * 60 * 1000,
   limit: isProduction ? PROD_LOGIN_LIMIT : env.LOGIN_RATE_LIMIT_MAX,
-  skip: skipWhenDisabled,
-  message: jsonMessage('พยายามเข้าสู่ระบบหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง'),
+  skipSuccessfulRequests: true,
+  message: 'พยายามเข้าสู่ระบบหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
 });
 
 /** กันการสร้างบัญชีรัว ๆ */
-export const registerLimiter = rateLimit({
-  ...limiterOptions,
+export const registerLimiter = createLimiter({
   windowMs: 60 * 60 * 1000,
   limit: isProduction ? PROD_REGISTER_LIMIT : env.REGISTER_RATE_LIMIT_MAX,
-  skip: skipWhenDisabled,
-  message: jsonMessage('สมัครสมาชิกหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง'),
+  message: 'สมัครสมาชิกหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
 });
 
-/** กันเดารหัสผ่านปัจจุบันซ้ำ ๆ ที่ endpoint เปลี่ยนรหัสผ่าน */
-export const changePasswordLimiter = rateLimit({
-  ...limiterOptions,
+/** กันเดารหัสผ่านปัจจุบันซ้ำ ๆ ที่ endpoint เปลี่ยนรหัสผ่าน (นับแยกตาม user id) */
+export const changePasswordLimiter = createLimiter({
   windowMs: 15 * 60 * 1000,
   limit: isProduction ? PROD_CHANGE_PASSWORD_LIMIT : env.CHANGE_PASSWORD_RATE_LIMIT_MAX,
-  skip: skipWhenDisabled,
-  message: jsonMessage('เปลี่ยนรหัสผ่านหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง'),
+  keyGenerator: userOrIpRateLimitKey,
+  message: 'เปลี่ยนรหัสผ่านหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
+});
+
+/** กันยิง refresh token ซ้ำ/เดา token รัว ๆ */
+export const refreshLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: PROD_REFRESH_LIMIT,
+  message: 'ต่ออายุ session หลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
+});
+
+/** กันยิง logout รัว ๆ */
+export const logoutLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: PROD_LOGOUT_LIMIT,
+  message: 'ออกจากระบบหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
+});
+
+/** กันเดารหัสเข้าร่วมห้องเรียน (joinCode) แบบ brute-force (นับเฉพาะคำขอที่ไม่สำเร็จ) */
+export const joinClassroomLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: PROD_JOIN_CLASSROOM_LIMIT,
+  keyGenerator: userOrIpRateLimitKey,
+  skipSuccessfulRequests: true,
+  message: 'ลองกรอกรหัสเข้าห้องเรียนผิดหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
 });

@@ -2,37 +2,48 @@ import { ApiError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { verifyAccessToken } from '../lib/jwt.js';
 
+/** ดึง token จาก header `Authorization: Bearer <token>` (ใช้ร่วมกันทั้ง REST และ Socket.IO) */
+export function extractBearerToken(header) {
+  if (typeof header !== 'string') return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match ? match[1] : null;
+}
+
 /**
  * แนบ req.user จาก access token (Authorization: Bearer <token>)
+ * รองรับการส่ง `findUser` เพื่อทดสอบแบบไม่ต่อ DB
  */
-export async function authenticate(req, res, next) {
-  const header = req.headers.authorization ?? '';
-  const [scheme, token] = header.split(' ');
+export function createAuthenticate({ findUser = (id) => prisma.user.findUnique({ where: { id } }) } = {}) {
+  return async function authenticate(req, res, next) {
+    const token = extractBearerToken(req.headers.authorization);
 
-  if (scheme !== 'Bearer' || !token) {
-    throw ApiError.unauthorized('ต้องระบุ header: Authorization: Bearer <access token>');
-  }
+    if (!token) {
+      throw ApiError.unauthorized('ต้องระบุ header: Authorization: Bearer <access token>');
+    }
 
-  let payload;
-  try {
-    payload = verifyAccessToken(token);
-  } catch {
-    throw ApiError.unauthorized('access token ไม่ถูกต้องหรือหมดอายุ');
-  }
+    let payload;
+    try {
+      payload = verifyAccessToken(token);
+    } catch {
+      throw ApiError.unauthorized('access token ไม่ถูกต้องหรือหมดอายุ');
+    }
 
-  if (payload.type !== 'access') {
-    throw ApiError.unauthorized('ต้องใช้ access token เท่านั้น');
-  }
+    if (payload.type !== 'access') {
+      throw ApiError.unauthorized('ต้องใช้ access token เท่านั้น');
+    }
 
-  const user = await prisma.user.findUnique({ where: { id: payload.sub } });
-  if (!user || !user.isActive) {
-    throw ApiError.unauthorized('ไม่พบผู้ใช้ หรือบัญชีถูกระงับการใช้งาน');
-  }
+    const user = await findUser(payload.sub);
+    if (!user || !user.isActive) {
+      throw ApiError.unauthorized('ไม่พบผู้ใช้ หรือบัญชีถูกระงับการใช้งาน');
+    }
 
-  req.user = user;
-  req.tokenPayload = payload;
-  next();
+    req.user = user;
+    req.tokenPayload = payload;
+    next();
+  };
 }
+
+export const authenticate = createAuthenticate();
 
 /**
  * จำกัดสิทธิ์ตามบทบาท เช่น requireRole('TEACHER')
@@ -42,7 +53,7 @@ export function requireRole(...roles) {
   return (req, res, next) => {
     if (!req.user) throw ApiError.unauthorized();
     if (!roles.includes(req.user.role)) {
-      throw ApiError.forbidden(` endpoint นี้สำหรับ ${roles.join(' / ')} เท่านั้น`);
+      throw ApiError.forbidden(`endpoint นี้สำหรับ ${roles.join(' / ')} เท่านั้น`);
     }
     next();
   };

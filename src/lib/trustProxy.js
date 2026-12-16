@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+
 /**
  * แปลงค่า `TRUST_PROXY` จาก environment → ค่าที่ Express ใช้ตั้ง `app.set('trust proxy', ...)`
  *
@@ -18,6 +20,24 @@ const MAX_HOPS = 10;
 /** ชื่อช่วง IP ที่ Express รองรับ */
 const NAMED_RANGES = new Set(['loopback', 'linklocal', 'uniquelocal']);
 
+function isValidIpOrCidr(token) {
+  const slashIndex = token.indexOf('/');
+  if (slashIndex === -1) return isIP(token) !== 0;
+
+  if (token.indexOf('/', slashIndex + 1) !== -1) return false;
+
+  const address = token.slice(0, slashIndex);
+  const prefixText = token.slice(slashIndex + 1);
+  if (!/^\d{1,3}$/.test(prefixText)) return false;
+
+  const kind = isIP(address);
+  if (kind === 0) return false;
+
+  const prefix = Number(prefixText);
+  const maxPrefix = kind === 4 ? 32 : 128;
+  return prefix >= 0 && prefix <= maxPrefix;
+}
+
 /** ค่า TRUST_PROXY ที่ตั้งไว้ถูกต้องหรือไม่ */
 export function isValidTrustProxy(raw) {
   if (typeof raw !== 'string') return false;
@@ -35,7 +55,7 @@ export function isValidTrustProxy(raw) {
     const part = token.trim();
     if (part === '') return false;
     if (NAMED_RANGES.has(part)) return true;
-    return /^[0-9a-fA-F.:/]+$/.test(part);
+    return isValidIpOrCidr(part);
   });
 }
 

@@ -1,16 +1,22 @@
-import { describe, it } from 'node:test';
+import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import jwt from 'jsonwebtoken';
+import { io as ioClient } from 'socket.io-client';
 
+import { env } from '../../src/config/env.js';
+import { signAccessToken, signRefreshToken } from '../../src/lib/jwt.js';
 import { emitToUser, emitToUsers } from '../../src/realtime/emit.js';
 import { RealtimeClientEvent, RealtimeEvent, Room } from '../../src/realtime/events.js';
-import { closeRealtime, getIO, isRealtimeReady } from '../../src/realtime/index.js';
+import { closeRealtime, getIO, initRealtime, isRealtimeReady } from '../../src/realtime/index.js';
 
 /**
- * เทสต์ชั้น realtime ตอน "ยังไม่ init io"
- * (unit test ไม่เปิด socket — ต้องไม่ throw และคืน 0 แบบเงียบ ๆ)
+ * เทสต์ชั้น realtime แบบไม่ต้องต่อ DB
+ * - ทดสอบตอนยังไม่ init io (คืน 0 เงียบ ๆ)
+ * - ทดสอบ Socket.IO จริงด้วย findUser mock: auth, type check, PONG, และการตัด socket เมื่อบัญชีถูกระงับหรือ token หมดอายุ
  */
 
-describe('emit', () => {
+describe('emit (ยังไม่ init io)', () => {
   it('ยังไม่ init io → emit คืน 0 ไม่ throw', () => {
     assert.equal(emitToUser('user-1', RealtimeEvent.EXAM_PUBLISHED, { examId: 'e1' }), 0);
   });
@@ -33,6 +39,7 @@ describe('events / rooms', () => {
     assert.equal(RealtimeEvent.SUBMISSION_SUBMITTED, 'submission:submitted');
     assert.equal(RealtimeEvent.SUBMISSION_GRADED, 'submission:graded');
     assert.equal(RealtimeEvent.RESULT_RELEASED, 'result:released');
+    assert.equal(RealtimeEvent.PONG, 'pong');
     assert.equal(RealtimeClientEvent.PING, 'ping');
   });
 
@@ -41,7 +48,7 @@ describe('events / rooms', () => {
   });
 });
 
-describe('index', () => {
+describe('index (ยังไม่ init)', () => {
   it('ยังไม่ init → getIO() เป็น null และ isRealtimeReady() false', () => {
     assert.equal(getIO(), null);
     assert.equal(isRealtimeReady(), false);
@@ -50,5 +57,126 @@ describe('index', () => {
   it('closeRealtime ตอนยังไม่ init → resolve เฉย ๆ', async () => {
     await closeRealtime();
     assert.equal(getIO(), null);
+  });
+});
+
+describe('realtime auth & session re-verification (mock findUser)', () => {
+  let server;
+  let baseUrl;
+  const userState = { id: 'user-rt-1', role: 'TEACHER', email: 'rt@test.local', isActive: true };
+
+  function onceEvent(socket, event, timeoutMs = 5_000) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timeout waiting for "${event}"`)), timeoutMs);
+      socket.once(event, (payload) => {
+        clearTimeout(timer);
+        resolve(payload);
+      });
+    });
+  }
+
+  function expectConnectError(socket, timeoutMs = 5_000) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timeout waiting for connect_error')), timeoutMs);
+      socket.once('connect_error', (err) => {
+        clearTimeout(timer);
+        resolve(err);
+      });
+      socket.once('connect', () => {
+        clearTimeout(timer);
+        reject(new Error('connected unexpectedly'));
+      });
+    });
+  }
+
+  before(async () => {
+    server = createServer();
+    initRealtime(server, {
+      findUser: async (id) => (id === userState.id ? { ...userState } : null),
+    });
+    server.listen(0);
+    await new Promise((resolve) => server.once('listening', resolve));
+    baseUrl = `http://127.0.0.1:${server.address().port}`;
+  });
+
+  after(async () => {
+    await closeRealtime();
+    if (server?.listening) await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('ปฏิเสธ refresh token ใน handshake (payload.type !== access)', async () => {
+    const socket = ioClient(baseUrl, {
+      auth: { token: signRefreshToken(userState) },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    const err = await expectConnectError(socket);
+    assert.match(err.message, /UNAUTHORIZED/);
+    socket.close();
+  });
+
+  it('รองรับ Bearer header และส่ง RealtimeEvent.PONG กลับเมื่อไม่มี ack', async () => {
+    userState.isActive = true;
+    const token = signAccessToken(userState);
+    const socket = ioClient(baseUrl, {
+      extraHeaders: { authorization: `Bearer ${token}` },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    const hello = await onceEvent(socket, RealtimeEvent.CONNECTED);
+    assert.equal(hello.userId, userState.id);
+
+    const pongPromise = onceEvent(socket, RealtimeEvent.PONG);
+    socket.emit(RealtimeClientEvent.PING);
+    const pong = await pongPromise;
+    assert.equal(pong.pong, true);
+    socket.close();
+  });
+
+  it('ตัดการเชื่อมต่อเมื่อบัญชีถูกระงับระหว่างใช้งานและมี event เข้ามา', async () => {
+    userState.isActive = true;
+    const token = signAccessToken(userState);
+    const socket = ioClient(baseUrl, {
+      auth: { token },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    await onceEvent(socket, RealtimeEvent.CONNECTED);
+
+    userState.isActive = false;
+    const errSpy = mock.method(console, 'error', () => {});
+    try {
+      const disconnected = onceEvent(socket, 'disconnect');
+      socket.emit(RealtimeClientEvent.PING);
+      const reason = await disconnected;
+      assert.ok(reason);
+    } finally {
+      errSpy.mock.restore();
+      userState.isActive = true;
+      socket.close();
+    }
+  });
+
+  it('ตัดการเชื่อมต่ออัตโนมัติเมื่อ access token หมดอายุ', async () => {
+    userState.isActive = true;
+    const shortToken = jwt.sign(
+      { sub: userState.id, role: userState.role, email: userState.email, type: 'access' },
+      env.JWT_ACCESS_SECRET,
+      { expiresIn: '1s', issuer: 'wa-education-api' },
+    );
+    const socket = ioClient(baseUrl, {
+      auth: { token: shortToken },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    await onceEvent(socket, RealtimeEvent.CONNECTED);
+
+    const reason = await onceEvent(socket, 'disconnect', 5_000);
+    assert.ok(reason);
+    socket.close();
   });
 });

@@ -56,6 +56,33 @@ describe('uploadSingleFile', () => {
     assert.ok(data.size > 0);
   });
 
+  it('ไฟล์ .xlsx ที่มี ZIP PK magic bytes ผ่าน → เขียน req.file', async () => {
+    const zipLike = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const { status, data } = await postFile('file', 'students.xlsx', zipLike);
+    assert.equal(status, 200);
+    assert.equal(data.name, 'students.xlsx');
+    assert.equal(data.size, zipLike.length);
+  });
+
+  it('ไฟล์ปลอมนามสกุล .xlsx ที่ไม่ใช่ ZIP signature → 400', async () => {
+    const { status, data } = await postFile('file', 'fake.xlsx', '<html>not excel</html>');
+    assert.equal(status, 400);
+    assert.match(data.error.message, /\.xlsx/);
+  });
+
+  it('ไฟล์ไบนารี/มี NUL byte ปลอมเป็น .csv → 400', async () => {
+    const binaryPayload = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]);
+    const { status, data } = await postFile('file', 'fake.csv', binaryPayload);
+    assert.equal(status, 400);
+    assert.match(data.error.message, /CSV/);
+  });
+
+  it('ไฟล์ .csv ภาษาไทย (Windows-874) ผ่าน', async () => {
+    const cp874Like = Buffer.from([0xca, 0xc1, 0x2c, 0x31, 0x0d, 0x0a]);
+    const { status } = await postFile('file', 'thai.csv', cp874Like);
+    assert.equal(status, 200);
+  });
+
   it('นามสกุลไม่รองรับ → 400', async () => {
     const { status, data } = await postFile('file', 'note.txt', 'hello');
     assert.equal(status, 400);

@@ -1,9 +1,43 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import express from 'express';
 
-import { rateLimitKey } from '../../src/middleware/rateLimit.js';
+import { env } from '../../src/config/env.js';
+import {
+  changePasswordLimiter,
+  joinClassroomLimiter,
+  loginLimiter,
+  logoutLimiter,
+  rateLimitKey,
+  refreshLimiter,
+  userOrIpRateLimitKey,
+} from '../../src/middleware/rateLimit.js';
 
-/** เทสต์คีย์ของ rate limit — ต้องคิดตาม IP จริง ไม่ใช่ IP ของ proxy/tunnel */
+/** เทสต์คีย์และการบังคับเพดาน 429 ของ rate limit (ไม่แตะ DB) */
+
+function withRateLimitEnabled(fn) {
+  const prev = env.RATE_LIMIT_DISABLED;
+  env.RATE_LIMIT_DISABLED = 'false';
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      env.RATE_LIMIT_DISABLED = prev;
+    });
+}
+
+async function withExpressApp(configure, run) {
+  const app = express();
+  app.set('trust proxy', true);
+  configure(app);
+  const server = app.listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await run(baseUrl);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
 
 describe('rateLimitKey', () => {
   it('ใช้ IP ของผู้เรียกเป็นคีย์', () => {
@@ -31,5 +65,152 @@ describe('rateLimitKey', () => {
   it('อ่าน IP ไม่ได้ → ใช้คีย์กลาง "unknown"', () => {
     assert.equal(rateLimitKey({}), 'unknown');
     assert.equal(rateLimitKey(null), 'unknown');
+  });
+});
+
+describe('userOrIpRateLimitKey', () => {
+  it('ใช้ user:<id> เมื่อมี req.user.id และถอยไปใช้ rateLimitKey เมื่อไม่มี', () => {
+    assert.equal(userOrIpRateLimitKey({ user: { id: 'u-123' }, ip: '203.0.113.9' }), 'user:u-123');
+    assert.equal(userOrIpRateLimitKey({ ip: '203.0.113.9' }), '203.0.113.9');
+  });
+});
+
+describe('การบังคับใช้ 429 rate limit', () => {
+  it('loginLimiter นับเฉพาะความพยายามที่ล้มเหลว (skipSuccessfulRequests) และตอบ 429 เมื่อเกินเพดาน', async () => {
+    await withRateLimitEnabled(async () => {
+      await withExpressApp(
+        (app) => {
+          app.post('/login-ok', loginLimiter, (_req, res) => res.status(200).json({ ok: true }));
+          app.post('/login-fail', loginLimiter, (_req, res) => res.status(401).json({ ok: false }));
+        },
+        async (baseUrl) => {
+          const okIp = '198.51.100.11';
+          for (let i = 0; i < 12; i += 1) {
+            const res = await fetch(`${baseUrl}/login-ok`, {
+              method: 'POST',
+              headers: { 'CF-Connecting-IP': okIp },
+            });
+            assert.equal(res.status, 200);
+          }
+
+          const failIp = '198.51.100.12';
+          for (let i = 0; i < env.LOGIN_RATE_LIMIT_MAX; i += 1) {
+            const res = await fetch(`${baseUrl}/login-fail`, {
+              method: 'POST',
+              headers: { 'CF-Connecting-IP': failIp },
+            });
+            assert.equal(res.status, 401);
+          }
+
+          const blocked = await fetch(`${baseUrl}/login-fail`, {
+            method: 'POST',
+            headers: { 'CF-Connecting-IP': failIp },
+          });
+          assert.equal(blocked.status, 429);
+          const body = await blocked.json();
+          assert.equal(body.error.code, 'TOO_MANY_REQUESTS');
+        },
+      );
+    });
+  });
+
+  it('changePasswordLimiter แยกโควตาตาม user id (ผู้ใช้คนอื่นบน IP เดียวกันไม่โดนบล็อก)', async () => {
+    await withRateLimitEnabled(async () => {
+      await withExpressApp(
+        (app) => {
+          app.patch(
+            '/password',
+            (req, _res, next) => {
+              req.user = { id: req.headers['x-test-user'] };
+              next();
+            },
+            changePasswordLimiter,
+            (_req, res) => res.status(400).json({ ok: false }),
+          );
+        },
+        async (baseUrl) => {
+          const sharedIp = '198.51.100.20';
+          for (let i = 0; i < env.CHANGE_PASSWORD_RATE_LIMIT_MAX; i += 1) {
+            const res = await fetch(`${baseUrl}/password`, {
+              method: 'PATCH',
+              headers: { 'CF-Connecting-IP': sharedIp, 'x-test-user': 'user-a' },
+            });
+            assert.equal(res.status, 400);
+          }
+
+          const blockedA = await fetch(`${baseUrl}/password`, {
+            method: 'PATCH',
+            headers: { 'CF-Connecting-IP': sharedIp, 'x-test-user': 'user-a' },
+          });
+          assert.equal(blockedA.status, 429);
+
+          const allowedB = await fetch(`${baseUrl}/password`, {
+            method: 'PATCH',
+            headers: { 'CF-Connecting-IP': sharedIp, 'x-test-user': 'user-b' },
+          });
+          assert.equal(allowedB.status, 400);
+        },
+      );
+    });
+  });
+
+  it('refreshLimiter, logoutLimiter และ joinClassroomLimiter บังคับเพดาน 429 เมื่อเกินกำหนด', async () => {
+    await withRateLimitEnabled(async () => {
+      await withExpressApp(
+        (app) => {
+          app.post('/refresh', refreshLimiter, (_req, res) => res.status(200).json({ ok: true }));
+          app.post('/logout', logoutLimiter, (_req, res) => res.status(204).end());
+          app.post(
+            '/join',
+            (req, _res, next) => {
+              req.user = { id: req.headers['x-test-user'] };
+              next();
+            },
+            joinClassroomLimiter,
+            (_req, res) => res.status(404).json({ ok: false }),
+          );
+        },
+        async (baseUrl) => {
+          for (let i = 0; i < 30; i += 1) {
+            const r = await fetch(`${baseUrl}/refresh`, {
+              method: 'POST',
+              headers: { 'CF-Connecting-IP': '198.51.100.30' },
+            });
+            assert.equal(r.status, 200);
+          }
+          const refreshBlocked = await fetch(`${baseUrl}/refresh`, {
+            method: 'POST',
+            headers: { 'CF-Connecting-IP': '198.51.100.30' },
+          });
+          assert.equal(refreshBlocked.status, 429);
+
+          for (let i = 0; i < 30; i += 1) {
+            const l = await fetch(`${baseUrl}/logout`, {
+              method: 'POST',
+              headers: { 'CF-Connecting-IP': '198.51.100.31' },
+            });
+            assert.equal(l.status, 204);
+          }
+          const logoutBlocked = await fetch(`${baseUrl}/logout`, {
+            method: 'POST',
+            headers: { 'CF-Connecting-IP': '198.51.100.31' },
+          });
+          assert.equal(logoutBlocked.status, 429);
+
+          for (let i = 0; i < 10; i += 1) {
+            const j = await fetch(`${baseUrl}/join`, {
+              method: 'POST',
+              headers: { 'CF-Connecting-IP': '198.51.100.32', 'x-test-user': 'student-join-1' },
+            });
+            assert.equal(j.status, 404);
+          }
+          const joinBlocked = await fetch(`${baseUrl}/join`, {
+            method: 'POST',
+            headers: { 'CF-Connecting-IP': '198.51.100.32', 'x-test-user': 'student-join-1' },
+          });
+          assert.equal(joinBlocked.status, 429);
+        },
+      );
+    });
   });
 });

@@ -25,9 +25,8 @@ export function errorHandler(err, req, res, _next) {
   // Prisma error ที่พบบ่อย
   if (err?.name === 'PrismaClientKnownRequestError') {
     if (err.code === 'P2002') {
-      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(', ') : err.meta?.target;
       return res.status(409).json({
-        error: { code: 'CONFLICT', message: `ข้อมูลซ้ำกับที่มีอยู่แล้ว${target ? ` (${target})` : ''}` },
+        error: { code: 'CONFLICT', message: 'ข้อมูลซ้ำกับที่มีอยู่แล้ว' },
       });
     }
     if (err.code === 'P2025') {
@@ -40,6 +39,18 @@ export function errorHandler(err, req, res, _next) {
 
   if (err?.type === 'entity.parse.failed') {
     return res.status(400).json({ error: { code: 'BAD_REQUEST', message: 'JSON ใน body ไม่ถูกต้อง' } });
+  }
+
+  if (err?.type === 'entity.too.large') {
+    return res
+      .status(413)
+      .json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'ขนาดข้อมูลในคำขอใหญ่เกินกำหนด' } });
+  }
+
+  if (err?.type === 'encoding.unsupported') {
+    return res
+      .status(415)
+      .json({ error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'ไม่รองรับ encoding ของคำขอ' } });
   }
 
   console.error('[unhandled error]', err);

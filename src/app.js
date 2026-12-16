@@ -17,7 +17,7 @@ export function createApp() {
 
   app.use(helmet());
   // exposedHeaders: ให้ frontend (คนละ origin) อ่านชื่อไฟล์จาก Content-Disposition ได้ (ใช้ตอนดาวน์โหลด CSV)
-  app.use(cors({ origin: corsOrigins, credentials: true, exposedHeaders: ['Content-Disposition'] }));
+  app.use(cors({ origin: corsOrigins, exposedHeaders: ['Content-Disposition'] }));
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: false }));
 
