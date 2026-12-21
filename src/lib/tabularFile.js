@@ -111,13 +111,26 @@ export function validateXlsxZipSafety(buffer) {
   const eocdOffset = findEocdOffset(buffer);
   if (eocdOffset === -1) throw ApiError.badRequest(INVALID_XLSX_MSG);
 
+  const diskNumber = buffer.readUInt16LE(eocdOffset + 4);
+  const cdStartDisk = buffer.readUInt16LE(eocdOffset + 6);
   const diskEntries = buffer.readUInt16LE(eocdOffset + 8);
   const entryCount = buffer.readUInt16LE(eocdOffset + 10);
   const cdSize = buffer.readUInt32LE(eocdOffset + 12);
   const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
 
-  if (diskEntries === 0xffff || entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+  if (
+    diskNumber === 0xffff ||
+    cdStartDisk === 0xffff ||
+    diskEntries === 0xffff ||
+    entryCount === 0xffff ||
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff
+  ) {
     throw ApiError.badRequest('ไม่รองรับไฟล์ Excel รูปแบบ ZIP64');
+  }
+
+  if (diskNumber !== 0 || cdStartDisk !== 0 || diskEntries !== entryCount) {
+    throw ApiError.badRequest('ไม่รองรับไฟล์ Excel แบบแบ่งหลายไฟล์');
   }
 
   if (entryCount === 0 || entryCount > MAX_XLSX_ENTRIES || cdOffset + cdSize > eocdOffset) {
@@ -128,6 +141,7 @@ export function validateXlsxZipSafety(buffer) {
   const cdEnd = cdOffset + cdSize;
   let totalDeclaredBytes = 0;
   let totalActualBytes = 0;
+  const occupiedRanges = [];
 
   for (let index = 0; index < entryCount; index += 1) {
     if (cursor + 46 > cdEnd || buffer.readUInt32LE(cursor) !== ZIP_CD_SIG) {
@@ -145,10 +159,18 @@ export function validateXlsxZipSafety(buffer) {
     const nameLen = buffer.readUInt16LE(cursor + 28);
     const extraLen = buffer.readUInt16LE(cursor + 30);
     const commentLen = buffer.readUInt16LE(cursor + 32);
+    const diskNumberStart = buffer.readUInt16LE(cursor + 34);
     const localHeaderOffset = buffer.readUInt32LE(cursor + 42);
 
     const nextCursor = cursor + 46 + nameLen + extraLen + commentLen;
     if (nextCursor > cdEnd) throw ApiError.badRequest(INVALID_XLSX_MSG);
+
+    if (diskNumberStart !== 0) {
+      throw ApiError.badRequest('ไม่รองรับไฟล์ Excel แบบแบ่งหลายไฟล์');
+    }
+    if (compressedSize === 0 && uncompressedSize > 0) {
+      throw ApiError.badRequest('โครงสร้างไฟล์ Excel ไม่สอดคล้องกัน');
+    }
 
     const entryName = buffer.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
     if (!isSafeZipEntryName(entryName)) {
@@ -191,6 +213,13 @@ export function validateXlsxZipSafety(buffer) {
     const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > cdOffset) throw ApiError.badRequest(INVALID_XLSX_MSG);
+
+    for (const [prevStart, prevEnd] of occupiedRanges) {
+      if (localHeaderOffset < prevEnd && dataEnd > prevStart) {
+        throw ApiError.badRequest('โครงสร้างไฟล์ Excel ไม่สอดคล้องกัน');
+      }
+    }
+    occupiedRanges.push([localHeaderOffset, dataEnd]);
 
     const lhName = buffer
       .subarray(localHeaderOffset + 30, localHeaderOffset + 30 + lhNameLen)

@@ -141,16 +141,19 @@ describe('classroom service', () => {
     );
   });
 
-  it('getClassroomDetail แนบนักเรียนและงานที่มอบหมาย', async () => {
+  it('getClassroomDetail แนบนักเรียนและงานที่มอบหมาย และไม่นับบัญชี ADMIN ใน studentsCount', async () => {
+    const { createAdmin } = await import('../helpers/fixtures.js');
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
     const student = await createStudent({ fullName: 'ก้อง' });
     await enroll(student, classroom);
+    await enroll(await createAdmin(), classroom);
     const exam = await createExam(teacher, { title: 'สอบ' });
     await prisma.examAssignment.create({ data: { examId: exam.id, classroomId: classroom.id } });
 
     const detail = await classroomService.getClassroomDetail(teacher, classroom.id);
     assert.equal(detail.students.length, 1);
+    assert.equal(detail.studentsCount, 1);
     assert.equal(detail.students[0].fullName, 'ก้อง');
     assert.equal(detail.examAssignments.length, 1);
   });
@@ -265,7 +268,8 @@ describe('classroom service', () => {
 
     const result = await classroomService.removeStudentFromTeacherClassrooms(teacher, student.id);
     assert.equal(result.removedFromClassrooms, 1);
-    assert.equal(result.remainingEnrollments, 1);
+    assert.equal('remainingEnrollments' in result, false);
+    assert.equal(await prisma.enrollment.count({ where: { studentId: student.id } }), 1);
     assert.equal(await prisma.user.count({ where: { id: student.id } }), 1);
   });
 

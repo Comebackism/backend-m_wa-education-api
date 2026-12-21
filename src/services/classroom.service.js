@@ -10,6 +10,8 @@ import { parsePagination, runPaginated } from '../lib/pagination.js';
 import { disconnectUserSockets } from '../realtime/emit.js';
 
 const JOIN_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const STUDENT_CONFLICT_MESSAGE =
+  'ไม่สามารถใช้อีเมลหรือรหัสนักเรียนนี้ได้ หากนักเรียนมีบัญชีอยู่แล้วกรุณาให้นักเรียนเข้าร่วมห้องด้วยรหัสเข้าห้อง (joinCode)';
 
 function normalizeEmail(email) {
   return typeof email === 'string' ? email.trim().toLowerCase() : email;
@@ -88,7 +90,8 @@ export async function assertStudentOfTeacher(teacherId, studentId, db = prisma) 
  * ป้องกันไม่ให้ครูแก้ไขข้อมูลบัญชีหรือรีเซ็ตรหัสผ่านของนักเรียนที่อยู่ห้องของครูท่านอื่นด้วย
  * (ยกเว้น ADMIN)
  */
-async function assertCanMutateStudentAccount(teacherId, studentId, db = prisma) {
+async function assertCanMutateStudentAccount(teacherId, studentId, db) {
+  await db.$queryRaw`SELECT id FROM "users" WHERE id = ${studentId}::uuid FOR UPDATE`;
   await assertStudentOfTeacher(teacherId, studentId, db);
   if (isAdminActor(teacherId)) return;
 
@@ -147,15 +150,16 @@ export async function listClassrooms(teacherId, { courseId, page, limit } = {}) 
 
 export async function getClassroomDetail(teacherId, classroomId) {
   const classroom = await getOwnedClassroom(teacherId, classroomId);
-  const [studentPage, assignments] = await Promise.all([
+  const [studentPage, studentsCount, assignments] = await Promise.all([
     listStudents(classroomId),
+    prisma.enrollment.count({ where: { classroomId, student: { role: 'STUDENT' } } }),
     prisma.examAssignment.findMany({
       where: { classroomId },
       include: { exam: { select: { id: true, title: true, status: true } } },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     }),
   ]);
-  return { ...classroom, students: studentPage.items, examAssignments: assignments };
+  return { ...classroom, students: studentPage.items, studentsCount, examAssignments: assignments };
 }
 
 export async function listStudents(classroomId, { page, limit, maxUnpaginated } = {}) {
@@ -243,14 +247,10 @@ export async function addStudentToClassroom(teacherId, classroomId, payload) {
     throw ApiError.notFound('ไม่พบนักเรียนคนนี้ในห้องเรียนของคุณ');
   }
   if (byEmail && !(await isStudentManagedByTeacher(prisma, teacherId, byEmail))) {
-    throw ApiError.conflict(
-      'ไม่สามารถใช้อีเมลหรือรหัสนักเรียนนี้ได้ หากนักเรียนมีบัญชีอยู่แล้วกรุณาให้นักเรียนเข้าร่วมห้องด้วยรหัสเข้าห้อง (joinCode)',
-    );
+    throw ApiError.conflict(STUDENT_CONFLICT_MESSAGE);
   }
   if (byCode && !(await isStudentManagedByTeacher(prisma, teacherId, byCode))) {
-    throw ApiError.conflict(
-      'ไม่สามารถใช้อีเมลหรือรหัสนักเรียนนี้ได้ หากนักเรียนมีบัญชีอยู่แล้วกรุณาให้นักเรียนเข้าร่วมห้องด้วยรหัสเข้าห้อง (joinCode)',
-    );
+    throw ApiError.conflict(STUDENT_CONFLICT_MESSAGE);
   }
 
   if (byId && byEmail && byId.id !== byEmail.id) {
@@ -708,13 +708,13 @@ export async function createStudent(teacherId, payload) {
     throw ApiError.badRequest('ต้องระบุ email และ fullName');
   }
 
-  const exists = await prisma.user.findUnique({ where: { email } });
-  if (exists) throw ApiError.conflict('อีเมลนี้ถูกใช้งานแล้ว');
-
-  if (payload.studentCode) {
-    const codeExists = await prisma.user.findUnique({ where: { studentCode: payload.studentCode } });
-    if (codeExists) throw ApiError.conflict('รหัสนักเรียนนี้ถูกใช้งานแล้ว');
-  }
+  const exists = await prisma.user.findFirst({
+    where: {
+      OR: [{ email }, ...(payload.studentCode ? [{ studentCode: payload.studentCode }] : [])],
+    },
+    select: { id: true },
+  });
+  if (exists) throw ApiError.conflict(STUDENT_CONFLICT_MESSAGE);
 
   const temporaryPassword = resolveTemporaryPassword(payload);
   const student = await prisma.user.create({
@@ -795,12 +795,9 @@ export async function removeStudentFromTeacherClassrooms(teacherId, studentId) {
       : { studentId, classroom: { teacherId: actorId(teacherId) } },
   });
 
-  const remainingEnrollments = await prisma.enrollment.count({ where: { studentId } });
-
   return {
     id: studentId,
     removedFromClassrooms: removed.count,
-    remainingEnrollments,
   };
 }
 

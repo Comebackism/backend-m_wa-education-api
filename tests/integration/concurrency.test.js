@@ -14,6 +14,7 @@ import {
   createTeacher,
   enroll,
 } from '../helpers/fixtures.js';
+import * as classroomService from '../../src/services/classroom.service.js';
 import * as gradingService from '../../src/services/grading.service.js';
 import * as submissionService from '../../src/services/submission.service.js';
 
@@ -153,5 +154,63 @@ describe('concurrency (Promise.all)', () => {
     assert.equal(Number(finalSubmission.autoScore), 2);
     assert.equal(Number(finalSubmission.manualScore), 3.5);
     assert.equal(Number(finalSubmission.totalScore), 5.5);
+  });
+
+  it('updateStudent ชนกับ joinClassroom ข้ามครูพร้อมกัน → ไม่เกิด deadlock และสอดคล้องกัน', async () => {
+    const teacher1 = await createTeacher();
+    const teacher2 = await createTeacher();
+    const classroom1 = await createClassroom(teacher1);
+    const classroom2 = await createClassroom(teacher2, { joinCode: 'JOIN99' });
+    const student = await createStudent({ fullName: 'เดิม' });
+    await enroll(student, classroom1);
+
+    const [updateOutcome, joinOutcome] = await Promise.allSettled([
+      classroomService.updateStudent(teacher1, student.id, { fullName: 'ใหม่' }),
+      classroomService.joinClassroom(student.id, 'JOIN99'),
+    ]);
+
+    assert.equal(joinOutcome.status, 'fulfilled', 'joinClassroom ต้องสำเร็จ');
+    assert.equal(
+      await prisma.enrollment.count({ where: { studentId: student.id } }),
+      2,
+      'นักเรียนต้องอยู่ในทั้ง 2 ห้อง',
+    );
+
+    const stored = await prisma.user.findUnique({ where: { id: student.id } });
+    if (updateOutcome.status === 'fulfilled') {
+      assert.equal(stored.fullName, 'ใหม่');
+    } else {
+      assert.equal(updateOutcome.reason?.statusCode, 403);
+      assert.equal(stored.fullName, 'เดิม');
+    }
+    assert.equal(
+      await prisma.enrollment.count({ where: { classroomId: classroom2.id, studentId: student.id } }),
+      1,
+    );
+  });
+
+  it('resetStudentPassword ชนกับ joinClassroom ข้ามครูพร้อมกัน → ไม่เกิด deadlock และสอดคล้องกัน', async () => {
+    const teacher1 = await createTeacher();
+    const teacher2 = await createTeacher();
+    const classroom1 = await createClassroom(teacher1);
+    await createClassroom(teacher2, { joinCode: 'JOIN88' });
+    const student = await createStudent();
+    await enroll(student, classroom1);
+
+    const [resetOutcome, joinOutcome] = await Promise.allSettled([
+      classroomService.resetStudentPassword(teacher1, student.id, 'NewPass123!'),
+      classroomService.joinClassroom(student.id, 'JOIN88'),
+    ]);
+
+    assert.equal(joinOutcome.status, 'fulfilled', 'joinClassroom ต้องสำเร็จ');
+    assert.equal(await prisma.enrollment.count({ where: { studentId: student.id } }), 2);
+
+    const stored = await prisma.user.findUnique({ where: { id: student.id } });
+    if (resetOutcome.status === 'fulfilled') {
+      assert.equal(stored.tokenVersion, 1);
+    } else {
+      assert.equal(resetOutcome.reason?.statusCode, 403);
+      assert.equal(stored.tokenVersion, 0);
+    }
   });
 });

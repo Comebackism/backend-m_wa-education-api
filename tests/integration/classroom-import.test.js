@@ -667,7 +667,39 @@ describe('createStudent (เส้นทาง POST /students)', () => {
     await expectApiError(
       classroomService.createStudent(teacher, { email: existing.email, fullName: 'ซ้ำ' }),
       409,
-      /ถูกใช้งานแล้ว/,
+      /ไม่สามารถใช้อีเมลหรือรหัสนักเรียนนี้ได้/,
+    );
+  });
+
+  it('studentCode ซ้ำบัญชีเดิม → 409 ด้วยข้อความเดียวกับอีเมลซ้ำทุกตัวอักษร', async () => {
+    const teacher = await createTeacher();
+    const existing = await createStudent({ studentCode: 'DUP01' });
+
+    let emailErr;
+    await assert.rejects(
+      classroomService.createStudent(teacher, { email: existing.email, fullName: 'ซ้ำอีเมล' }),
+      (error) => {
+        emailErr = error;
+        assert.equal(error.statusCode, 409);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      classroomService.createStudent(teacher, {
+        email: uniqueEmail('dup-code'),
+        fullName: 'ซ้ำรหัส',
+        studentCode: 'DUP01',
+      }),
+      (error) => {
+        assert.equal(error.statusCode, 409);
+        assert.equal(
+          error.message,
+          'ไม่สามารถใช้อีเมลหรือรหัสนักเรียนนี้ได้ หากนักเรียนมีบัญชีอยู่แล้วกรุณาให้นักเรียนเข้าร่วมห้องด้วยรหัสเข้าห้อง (joinCode)',
+        );
+        assert.equal(error.message, emailErr.message);
+        return true;
+      },
     );
   });
 

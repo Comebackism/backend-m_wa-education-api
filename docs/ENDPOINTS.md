@@ -103,7 +103,7 @@
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/classrooms` | Query: `courseId?`, `page?`, `limit?` | **200** `{ classrooms, pagination? }` |
 | `POST` | `/api/classrooms` | Body: `{ name, courseId? }` (`courseId` ไม่บังคับ) | **201** `{ classroom }` (ระบบสุ่ม `joinCode` ให้อัตโนมัติ) |
-| `GET` | `/api/classrooms/:classroomId` | Param: `classroomId` (UUID) | **200** `{ classroom }` (พร้อม `students`, `examAssignments`) |
+| `GET` | `/api/classrooms/:classroomId` | Param: `classroomId` (UUID) | **200** `{ classroom }` (พร้อม `students`, `studentsCount`, `examAssignments`) |
 | `PATCH` | `/api/classrooms/:classroomId` | Body: `{ name?, courseId?, regenerateJoinCode? }` (อย่างน้อย 1 ฟิลด์) | **200** `{ classroom }` |
 | `DELETE` | `/api/classrooms/:classroomId` | Param: `classroomId` | **200** `{ id }` (ลบไม่ได้ถ้ามีคำตอบที่ส่งแล้วในห้อง → `409`) |
 | `GET` | `/api/classrooms/:classroomId/students` | Query: `page?`, `limit?` | **200** `{ students, pagination? }` |
@@ -122,7 +122,7 @@
 | `GET` | `/api/students` | Query: `q?` (ชื่อ/อีเมล/รหัสนักเรียน), `page?`, `limit?` | **200** `{ students, pagination? }` |
 | `POST` | `/api/students` | Body: `{ email, fullName, studentCode?, password?, classroomId? }` | **201** `{ student, temporaryPassword? }` |
 | `PATCH` | `/api/students/:studentId` | Body: `{ fullName?, email?, studentCode?, isActive? }` | **200** `{ student }` |
-| `DELETE` | `/api/students/:studentId` | Param: `studentId` (เอาออกจากห้องของครูคนนี้เท่านั้น ไม่ลบบัญชี) | **200** `{ id, removedFromClassrooms, remainingEnrollments }` |
+| `DELETE` | `/api/students/:studentId` | Param: `studentId` (เอาออกจากห้องของครูคนนี้เท่านั้น ไม่ลบบัญชี) | **200** `{ id, removedFromClassrooms }` |
 | `POST` | `/api/students/:studentId/reset-password` | Body: `{ password? }` (ไม่ส่ง = ระบบสุ่มให้) | **200** `{ password }` |
 
 ---

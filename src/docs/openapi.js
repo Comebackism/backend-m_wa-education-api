@@ -649,10 +649,6 @@ export const openApiDocument = {
             properties: {
               id: { type: 'string', format: 'uuid' },
               removedFromClassrooms: { type: 'integer', description: 'จำนวนห้องเรียนที่นำนักเรียนออก' },
-              remainingEnrollments: {
-                type: 'integer',
-                description: 'จำนวนห้องเรียนที่นักเรียนยังอยู่ (รวมของครูคนอื่น)',
-              },
             },
           }),
           ...pick(400, 401, 403, 404, 500),
@@ -1708,6 +1704,11 @@ export const openApiDocument = {
             type: 'object',
             properties: {
               students: { type: 'array', items: ref('StudentInClassroom') },
+              studentsCount: {
+                type: 'integer',
+                description:
+                  'จำนวนนักเรียนทั้งหมดในห้อง (รายการ students จำกัดสูงสุด 500 คน หากเกินให้ใช้ GET /api/classrooms/{classroomId}/students แบบแบ่งหน้า)',
+              },
               examAssignments: { type: 'array', items: ref('ClassroomExamAssignment') },
             },
           },

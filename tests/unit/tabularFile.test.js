@@ -16,9 +16,9 @@ import { buildXlsxBuffer, encodeCp874 } from '../helpers/csv.js';
 
 /** เทสต์ตัวอ่านไฟล์ตารางดิบ (CSV หลาย encoding + .xlsx + ZIP safety) */
 
-function buildZipBuffer(entries, { eocdOverrides = {} } = {}) {
+function buildZipBuffer(entries, { eocdOverrides = {}, reverseCdOrder = false } = {}) {
   const localChunks = [];
-  const cdChunks = [];
+  const cdRecords = [];
   let offset = 0;
 
   for (const entry of entries) {
@@ -56,15 +56,19 @@ function buildZipBuffer(entries, { eocdOverrides = {} } = {}) {
     cd.writeUInt16LE(nameBuf.length, 28);
     cd.writeUInt16LE(0, 30);
     cd.writeUInt16LE(0, 32);
+    cd.writeUInt16LE(entry.diskNumberStart ?? 0, 34);
     cd.writeUInt32LE(entry.localHeaderOffset ?? offset, 42);
 
-    cdChunks.push(cd, nameBuf);
+    cdRecords.push(Buffer.concat([cd, nameBuf]));
     offset += lh.length + lhNameBuf.length + compressedData.length;
   }
 
-  const cdBuffer = Buffer.concat(cdChunks);
+  if (reverseCdOrder) cdRecords.reverse();
+  const cdBuffer = Buffer.concat(cdRecords);
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(eocdOverrides.diskNumber ?? 0, 4);
+  eocd.writeUInt16LE(eocdOverrides.cdStartDisk ?? 0, 6);
   eocd.writeUInt16LE(eocdOverrides.diskEntries ?? entries.length, 8);
   eocd.writeUInt16LE(eocdOverrides.entryCount ?? entries.length, 10);
   eocd.writeUInt32LE(eocdOverrides.cdSize ?? cdBuffer.length, 12);
@@ -327,5 +331,67 @@ describe('validateXlsxZipSafety', () => {
 
     const utf16BeNoBom = buildZipBuffer([{ name: '_rels/.rels', data: bePayload }]);
     assert.throws(() => validateXlsxZipSafety(utf16BeNoBom), /โครงสร้าง XML ที่ไม่อนุญาต/);
+  });
+
+  it('ปฏิเสธ multi-disk ZIP และตรวจ ZIP64 ของ diskNumber / cdStartDisk', () => {
+    for (const eocdOverrides of [{ diskNumber: 0xffff }, { cdStartDisk: 0xffff }]) {
+      const zip64 = buildZipBuffer([{ name: 'a.xml', method: 0, data: '<a/>' }], { eocdOverrides });
+      assert.throws(() => validateXlsxZipSafety(zip64), /ZIP64/);
+    }
+
+    for (const eocdOverrides of [{ diskNumber: 1 }, { cdStartDisk: 1 }, { diskEntries: 2, entryCount: 1 }]) {
+      const multiDisk = buildZipBuffer([{ name: 'a.xml', method: 0, data: '<a/>' }], { eocdOverrides });
+      assert.throws(() => validateXlsxZipSafety(multiDisk), /แบ่งหลายไฟล์/);
+    }
+
+    const diskStartEntry = buildZipBuffer([{ name: 'a.xml', method: 0, data: '<a/>', diskNumberStart: 1 }]);
+    assert.throws(() => validateXlsxZipSafety(diskStartEntry), /แบ่งหลายไฟล์/);
+  });
+
+  it('ปฏิเสธช่วง byte ที่ซ้อนทับกัน แต่ยอมรับเมื่อเรียงสลับลำดับโดยไม่ซ้อนทับ', () => {
+    const sameOffset = buildZipBuffer([
+      { name: 'a.xml', method: 0, data: 'AAA' },
+      { name: 'a.xml', method: 0, data: 'AAA', localHeaderOffset: 0 },
+    ]);
+    assert.throws(() => validateXlsxZipSafety(sameOffset), /โครงสร้างไฟล์ Excel ไม่สอดคล้องกัน/);
+
+    const partialOverlap = buildZipBuffer([
+      {
+        name: 'a.xml',
+        method: 0,
+        data: 'XXXX',
+        declaredCompressedSize: 39,
+        declaredUncompressedSize: 39,
+      },
+      { name: 'b.xml', method: 0, data: 'BBB' },
+    ]);
+    assert.throws(() => validateXlsxZipSafety(partialOverlap), /โครงสร้างไฟล์ Excel ไม่สอดคล้องกัน/);
+
+    const reversedNonOverlapping = buildZipBuffer(
+      [
+        { name: 'a.xml', method: 0, data: 'AAA' },
+        { name: 'b.xml', method: 0, data: 'BBB' },
+      ],
+      { reverseCdOrder: true },
+    );
+    assert.doesNotThrow(() => validateXlsxZipSafety(reversedNonOverlapping));
+  });
+
+  it('ปฏิเสธ compressedSize === 0 เมื่อ uncompressedSize > 0 และยอมรับไฟล์ว่าง (0/0)', () => {
+    for (const method of [8, 0]) {
+      const zeroCompressed = buildZipBuffer([
+        {
+          name: 'a.xml',
+          method,
+          compressedData: Buffer.alloc(0),
+          declaredCompressedSize: 0,
+          declaredUncompressedSize: 5,
+        },
+      ]);
+      assert.throws(() => validateXlsxZipSafety(zeroCompressed), /โครงสร้างไฟล์ Excel ไม่สอดคล้องกัน/);
+    }
+
+    const emptyStored = buildZipBuffer([{ name: 'empty.xml', method: 0, data: '' }]);
+    assert.doesNotThrow(() => validateXlsxZipSafety(emptyStored));
   });
 });
