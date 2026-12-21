@@ -115,6 +115,11 @@ describe('rowsToStudents — ตรวจความถูกต้อง', () 
     { name: 'ชื่อยาวเกิน', row: ['S1', 'ก'.repeat(201), 'a@b.com', ''], match: /ยาวเกิน/ },
     { name: 'รหัสยาวเกิน', row: ['ร'.repeat(51), 'A', 'a@b.com', ''], match: /ยาวเกิน/ },
     { name: 'รหัสผ่านสั้นไป', row: ['S1', 'A', 'a@b.com', 'short'], match: /8.72/ },
+    {
+      name: 'รหัสผ่านเกิน 72 bytes (UTF-8 ภาษาไทย)',
+      row: ['S1', 'A', 'a@b.com', 'ก'.repeat(25)],
+      match: /72 bytes/,
+    },
     { name: 'รหัสผ่านซ้ำรหัสนักเรียน', row: ['STUDENT01', 'A', 'a@b.com', 'STUDENT01'], match: /ซ้ำกับรหัสนักเรียน/ },
   ];
 

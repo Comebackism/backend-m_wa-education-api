@@ -248,10 +248,10 @@ export const CF_CONNECTING_IP_HEADER = 'cf-connecting-ip';
 
 /**
  * ดึง client IP จาก request
- * - ปกติใช้ `req.ip` ของ Express (ถูกต้องตาม `trust proxy` ที่ตั้งไว้)
- * - ถ้าเปิด `TRUST_PROXY` และมี header `CF-Connecting-IP` (Cloudflare Tunnel)
+ * - ปกติใช้ `req.ip` ของ Express (ถูกต้องตาม `TRUST_PROXY` ที่ตั้งไว้)
+ * - ถ้าเปิด `TRUST_CLOUDFLARE=true` และมี header `CF-Connecting-IP` (Cloudflare Tunnel)
  *   จะใช้ค่านั้นเพราะแม่นกว่า `req.ip` ที่อาจเป็น IP ของ proxy ในเครื่อง
- * - ถ้าปิด `TRUST_PROXY` จะ **ไม่สนใจ** header นี้ (กัน client ปลอม header เอง)
+ * - ถ้าปิด `TRUST_CLOUDFLARE` จะ **ไม่สนใจ** header นี้ (กัน client ปลอม header เอง)
  */
 export function getClientIp(req, { trustProxy = trustCloudflare } = {}) {
   if (!req) return '';

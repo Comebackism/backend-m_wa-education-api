@@ -90,9 +90,24 @@ test.describe('การสอบและตรวจข้อสอบ (/api/m
     expect(listedExam.id).toBe(examId);
     expect(listedExam.canStart).toBe(true);
 
+    const beforeStart = await request.get(`/api/my/exams/${examId}`, { headers: s1Auth });
+    expect(beforeStart.status()).toBe(200);
+    const beforeBody = (await beforeStart.json()).exam;
+    expect(beforeBody.questionsCount).toBe(2);
+    expect(beforeBody.questions).toHaveLength(0);
+
+    // 4) นักเรียน 1 เริ่มทำ -> ดูรายละเอียดข้อสอบ (anti-leak) -> ดูใบทำ -> บันทึกคำตอบ -> ส่งข้อสอบ
+    const start1 = await request.post(`/api/my/exams/${examId}/submissions`, {
+      headers: s1Auth,
+      data: { displayMode: 'SINGLE_PAGE' },
+    });
+    expect(start1.status()).toBe(201);
+    const sub1Id = (await start1.json()).submission.id;
+
     const examDetail = await request.get(`/api/my/exams/${examId}`, { headers: s1Auth });
     expect(examDetail.status()).toBe(200);
     const detailBody = (await examDetail.json()).exam;
+    expect(detailBody.questions).toHaveLength(2);
     for (const q of detailBody.questions) {
       expect(q).not.toHaveProperty('referenceText');
       expect(q).not.toHaveProperty('explanation');
@@ -101,14 +116,6 @@ test.describe('การสอบและตรวจข้อสอบ (/api/m
         expect(c).not.toHaveProperty('isCorrect');
       }
     }
-
-    // 4) นักเรียน 1 เริ่มทำ -> ดูใบทำ -> บันทึกคำตอบ -> ส่งข้อสอบ
-    const start1 = await request.post(`/api/my/exams/${examId}/submissions`, {
-      headers: s1Auth,
-      data: { displayMode: 'SINGLE_PAGE' },
-    });
-    expect(start1.status()).toBe(201);
-    const sub1Id = (await start1.json()).submission.id;
 
     const getSub1 = await request.get(`/api/my/submissions/${sub1Id}`, { headers: s1Auth });
     expect(getSub1.status()).toBe(200);

@@ -94,10 +94,14 @@ describe('importStudentsFromFile — สร้างบัญชีใหม่'
 });
 
 describe('importStudentsFromFile — บัญชีเดิม', () => {
-  it('มีบัญชีแล้วแต่ยังไม่อยู่ในห้อง → ผูกเข้าห้อง', async () => {
+  it('มีบัญชีแล้วแต่ยังไม่อยู่ในห้อง → ผูกเข้าห้อง (เฉพาะนักเรียนที่ครูคนนี้ดูแล)', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
-    const student = await createStudent({ email: uniqueEmail('existing'), studentCode: 'EX01' });
+    const student = await createStudent({
+      email: uniqueEmail('existing'),
+      studentCode: 'EX01',
+      createdById: teacher.id,
+    });
 
     const buffer = await rosterBuffer([['EX01', student.fullName, student.email, '']]);
     const result = await classroomService.importStudentsFromFile(
@@ -136,7 +140,11 @@ describe('importStudentsFromFile — บัญชีเดิม', () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
 
-    const existing = await createStudent({ email: uniqueEmail('existing'), studentCode: 'MIX01' });
+    const existing = await createStudent({
+      email: uniqueEmail('existing'),
+      studentCode: 'MIX01',
+      createdById: teacher.id,
+    });
     const member = await createStudent({ email: uniqueEmail('member'), studentCode: 'MIX02' });
     await enroll(member, classroom);
 
@@ -170,37 +178,60 @@ describe('importStudentsFromFile — บัญชีเดิม', () => {
     assert.equal(await prisma.enrollment.count({ where: { classroomId: classroom.id } }), 3);
   });
 
-  it('อีเมลตรงกับบัญชีครู → error ทั้งไฟล์', async () => {
+  it('อีเมลตรงกับบัญชีครู / นักเรียนนอกความดูแล → ปฏิเสธด้วยข้อความกลางไม่รั่วบทบาท', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
+    const strangerStudent = await createStudent({ email: uniqueEmail('stranger') });
 
     const buffer = await rosterBuffer([['', 'ไม่ใช่เด็ก', teacher.email, '']]);
     await expectApiError(
       classroomService.importStudentsFromFile(teacher, classroom.id, { buffer, filename: 'r.csv' }, {}),
       400,
       /ยังไม่นำเข้ารายชื่อใดเลย/,
-      /ไม่ใช่บทบาทนักเรียน/,
+      /ไม่สามารถนำเข้าอีเมลหรือรหัสนักเรียนนี้ได้/,
+    );
+
+    const strangerBuffer = await rosterBuffer([['', 'ปลอม', strangerStudent.email, '']]);
+    await expectApiError(
+      classroomService.importStudentsFromFile(
+        teacher,
+        classroom.id,
+        { buffer: strangerBuffer, filename: 'r.csv' },
+        { dryRun: true },
+      ),
+      400,
+      /ยังไม่นำเข้ารายชื่อใดเลย/,
+      /ไม่สามารถนำเข้าอีเมลหรือรหัสนักเรียนนี้ได้/,
     );
   });
 
-  it('รหัสนักเรียนตรงกับบัญชีที่ไม่ใช่บทบาทนักเรียน → error ทั้งไฟล์', async () => {
+  it('รหัสนักเรียนตรงกับบัญชีที่ไม่ใช่บทบาทนักเรียน → ปฏิเสธ (ครูได้ข้อความกลาง, ADMIN ได้ข้อความเฉพาะ)', async () => {
+    const { createAdmin } = await import('../helpers/fixtures.js');
     const teacher = await createTeacher({ studentCode: 'TCH999' });
     const classroom = await createClassroom(teacher);
+    const admin = await createAdmin();
 
     const buffer = await rosterBuffer([['TCH999', 'ไม่ใช่เด็ก', uniqueEmail('code'), '']]);
     await expectApiError(
       classroomService.importStudentsFromFile(teacher, classroom.id, { buffer, filename: 'r.csv' }, {}),
       400,
       /ยังไม่นำเข้ารายชื่อใดเลย/,
+      /ไม่สามารถนำเข้าอีเมลหรือรหัสนักเรียนนี้ได้/,
+    );
+
+    await expectApiError(
+      classroomService.importStudentsFromFile(admin, classroom.id, { buffer, filename: 'r.csv' }, {}),
+      400,
+      /ยังไม่นำเข้ารายชื่อใดเลย/,
       /รหัสนักเรียนนี้ถูกใช้โดยบัญชีที่ไม่ใช่บทบาทนักเรียน/,
     );
   });
 
-  it('อีเมลกับรหัสนักเรียนตรงกับบัญชีคนละคน → error ทั้งไฟล์', async () => {
+  it('อีเมลกับรหัสนักเรียนตรงกับบัญชีคนละคนในความดูแล → error ทั้งไฟล์', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
-    const byEmail = await createStudent({ email: uniqueEmail('email-owner') });
-    await createStudent({ studentCode: 'CODE777' });
+    const byEmail = await createStudent({ email: uniqueEmail('email-owner'), createdById: teacher.id });
+    await createStudent({ studentCode: 'CODE777', createdById: teacher.id });
 
     const buffer = await rosterBuffer([['CODE777', 'สลับคน', byEmail.email, '']]);
     await expectApiError(
@@ -286,7 +317,12 @@ describe('importStudentsFromFile — dryRun', () => {
     const buffer = await rosterBuffer([
       ['', 'คนใหม่', newEmail, ''],
       ['', 'คนเดิม', existing.email, ''],
-      ['', 'คนเดิมอีกห้อง', (await createStudent({ email: uniqueEmail('other') })).email, ''],
+      [
+        '',
+        'คนเดิมอีกห้อง',
+        (await createStudent({ email: uniqueEmail('other'), createdById: teacher.id })).email,
+        '',
+      ],
     ]);
     const before = await prisma.user.count();
 
@@ -374,12 +410,47 @@ describe('addStudentToClassroom', () => {
     assert.equal(temporaryPassword.length, 12);
     const stored = await prisma.user.findUnique({ where: { id: student.id } });
     assert.equal(await verifyPassword(temporaryPassword, stored.passwordHash), true);
+    assert.equal(stored.createdById, teacher.id);
   });
 
-  it('ผูกนักเรียนเดิมด้วยอีเมล', async () => {
+  it('updateStudent เมื่อเปลี่ยน email หรือระงับบัญชี → เพิ่ม tokenVersion และเพิกถอน refresh token', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
-    const student = await createStudent();
+    const { student } = await classroomService.createStudent(teacher, {
+      email: uniqueEmail('upd'),
+      fullName: 'นักเรียนทดสอบ',
+      classroomId: classroom.id,
+    });
+    await prisma.refreshToken.create({
+      data: {
+        userId: student.id,
+        tokenHash: 'upd-hash-1',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+
+    await classroomService.updateStudent(teacher, student.id, { email: uniqueEmail('upd-new') });
+    let stored = await prisma.user.findUnique({ where: { id: student.id } });
+    assert.equal(stored.tokenVersion, 1);
+    assert.equal(await prisma.refreshToken.count({ where: { userId: student.id, revokedAt: null } }), 0);
+
+    await prisma.refreshToken.create({
+      data: {
+        userId: student.id,
+        tokenHash: 'upd-hash-2',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+    await classroomService.updateStudent(teacher, student.id, { isActive: false });
+    stored = await prisma.user.findUnique({ where: { id: student.id } });
+    assert.equal(stored.tokenVersion, 2);
+    assert.equal(await prisma.refreshToken.count({ where: { userId: student.id, revokedAt: null } }), 0);
+  });
+
+  it('ผูกนักเรียนเดิมด้วยอีเมล (เฉพาะนักเรียนที่ครูคนนี้ดูแล)', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const student = await createStudent({ createdById: teacher.id });
 
     const result = await classroomService.addStudentToClassroom(teacher, classroom.id, {
       email: student.email,
@@ -388,16 +459,34 @@ describe('addStudentToClassroom', () => {
     assert.equal(result.temporaryPassword, null);
   });
 
-  it('ผูกนักเรียนเดิมด้วยรหัสนักเรียน', async () => {
+  it('ผูกนักเรียนเดิมด้วยรหัสนักเรียน (เฉพาะนักเรียนที่ครูคนนี้ดูแล)', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
-    const student = await createStudent({ studentCode: 'LOOKUP01' });
+    const student = await createStudent({ studentCode: 'LOOKUP01', createdById: teacher.id });
 
     const result = await classroomService.addStudentToClassroom(teacher, classroom.id, {
       studentCode: 'LOOKUP01',
     });
     assert.equal(result.student.id, student.id);
     assert.equal(await prisma.enrollment.count({ where: { classroomId: classroom.id } }), 1);
+  });
+
+  it('ครูเพิ่มนักเรียนของครูคนอื่นด้วย email หรือ studentCode ไม่ได้ → 409', async () => {
+    const teacher = await createTeacher();
+    const otherTeacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const stranger = await createStudent({ studentCode: 'STR01', createdById: otherTeacher.id });
+
+    await expectApiError(
+      classroomService.addStudentToClassroom(teacher, classroom.id, { email: stranger.email }),
+      409,
+      /joinCode/,
+    );
+    await expectApiError(
+      classroomService.addStudentToClassroom(teacher, classroom.id, { studentCode: 'STR01' }),
+      409,
+      /joinCode/,
+    );
   });
 
   it('ไม่มีทั้ง email/studentCode แล้วสร้างใหม่ก็ไม่ระบุชื่อ → 400', async () => {
@@ -438,13 +527,20 @@ describe('addStudentToClassroom', () => {
     );
   });
 
-  it('บัญชีที่ไม่ใช่ STUDENT → 400', async () => {
+  it('บัญชีที่ไม่ใช่ STUDENT → 404 สำหรับครูปกติ และ 400 สำหรับ ADMIN', async () => {
+    const { createAdmin } = await import('../helpers/fixtures.js');
     const teacher = await createTeacher();
+    const admin = await createAdmin();
     const classroom = await createClassroom(teacher);
     const otherTeacher = await createTeacher();
 
     await expectApiError(
       classroomService.addStudentToClassroom(teacher, classroom.id, { studentId: otherTeacher.id }),
+      404,
+      /ไม่พบนักเรียน/,
+    );
+    await expectApiError(
+      classroomService.addStudentToClassroom(admin, classroom.id, { studentId: otherTeacher.id }),
       400,
       /ไม่ใช่บทบาท STUDENT/,
     );
@@ -471,15 +567,24 @@ describe('resetStudentPassword', () => {
     await expectApiError(classroomService.resetStudentPassword(teacher, stranger.id), 404);
   });
 
-  it('รหัสผ่านเก่าใช้ไม่ได้แล้ว', async () => {
+  it('รหัสผ่านเก่าใช้ไม่ได้แล้ว และเพิ่ม tokenVersion พร้อมเพิกถอน refresh token', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
     const student = await createStudent({ password: DEFAULT_PASSWORD });
     await enroll(student, classroom);
+    await prisma.refreshToken.create({
+      data: {
+        userId: student.id,
+        tokenHash: 'fake-hash-1',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
 
     await classroomService.resetStudentPassword(teacher, student.id);
     const stored = await prisma.user.findUnique({ where: { id: student.id } });
     assert.equal(await verifyPassword(DEFAULT_PASSWORD, stored.passwordHash), false);
+    assert.equal(stored.tokenVersion, 1);
+    assert.equal(await prisma.refreshToken.count({ where: { userId: student.id, revokedAt: null } }), 0);
   });
 });
 
@@ -501,6 +606,41 @@ describe('createStudent (เส้นทาง POST /students)', () => {
 
     const stored = await prisma.user.findUnique({ where: { id: student.id } });
     assert.equal(await verifyPassword(temporaryPassword, stored.passwordHash), true);
+    assert.equal(stored.createdById, teacher.id);
+  });
+
+  it('updateStudent เมื่อเปลี่ยน email หรือระงับบัญชี → เพิ่ม tokenVersion และเพิกถอน refresh token', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const { student } = await classroomService.createStudent(teacher, {
+      email: uniqueEmail('upd'),
+      fullName: 'นักเรียนทดสอบ',
+      classroomId: classroom.id,
+    });
+    await prisma.refreshToken.create({
+      data: {
+        userId: student.id,
+        tokenHash: 'upd-hash-1',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+
+    await classroomService.updateStudent(teacher, student.id, { email: uniqueEmail('upd-new') });
+    let stored = await prisma.user.findUnique({ where: { id: student.id } });
+    assert.equal(stored.tokenVersion, 1);
+    assert.equal(await prisma.refreshToken.count({ where: { userId: student.id, revokedAt: null } }), 0);
+
+    await prisma.refreshToken.create({
+      data: {
+        userId: student.id,
+        tokenHash: 'upd-hash-2',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+    await classroomService.updateStudent(teacher, student.id, { isActive: false });
+    stored = await prisma.user.findUnique({ where: { id: student.id } });
+    assert.equal(stored.tokenVersion, 2);
+    assert.equal(await prisma.refreshToken.count({ where: { userId: student.id, revokedAt: null } }), 0);
   });
 
   it('ระบุ classroomId → สร้างและผูกเข้าห้องทันที', async () => {

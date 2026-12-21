@@ -60,6 +60,8 @@ model User {
   role         Role
   studentCode  String?  @unique /// รหัสนักเรียน, assigned by the teacher
   isActive     Boolean  @default(true)
+  tokenVersion Int      @default(0)
+  createdById  String?  @db.Uuid
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -72,6 +74,7 @@ model User {
   refreshTokens   RefreshToken[]
 
   @@index([role])
+  @@index([createdById])
   @@map("users")
 }
 

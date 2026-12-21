@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import { z } from 'zod';
 
 import {
+  MAX_BCRYPT_BYTES,
+  MIN_PASSWORD_LENGTH,
   booleanQuery,
   idParams,
+  isWithinBcryptByteLimit,
   optionalQueryString,
   paginationQuery,
+  passwordSchema,
   uuid,
   withPagination,
 } from '../../src/validators/common.js';
@@ -32,11 +36,28 @@ describe('uuid & idParams', () => {
 });
 
 describe('optionalQueryString', () => {
-  it('trim ช่องว่างรอบคำ และปฏิเสธสตริงว่างล้วน', () => {
+  it('trim ช่องว่างรอบคำ และปฏิเสธสตริงว่างล้วนหรือยาวเกิน 100 ตัวอักษร', () => {
     assert.equal(optionalQueryString.parse(undefined), undefined);
     assert.equal(optionalQueryString.parse('  math 101  '), 'math 101');
     assert.equal(optionalQueryString.safeParse('').success, false);
     assert.equal(optionalQueryString.safeParse('   ').success, false);
+    assert.equal(optionalQueryString.safeParse('a'.repeat(101)).success, false);
+  });
+});
+
+describe('passwordSchema & isWithinBcryptByteLimit', () => {
+  it('บังคับความยาว >= 8 ตัวอักษร และ <= 72 UTF-8 bytes', () => {
+    assert.equal(MIN_PASSWORD_LENGTH, 8);
+    assert.equal(MAX_BCRYPT_BYTES, 72);
+    assert.equal(isWithinBcryptByteLimit('Password1!'), true);
+    assert.equal(isWithinBcryptByteLimit('ก'.repeat(24)), true); // 72 bytes
+    assert.equal(isWithinBcryptByteLimit('ก'.repeat(25)), false); // 75 bytes > 72
+    assert.equal(isWithinBcryptByteLimit(null), false);
+
+    assert.equal(passwordSchema.safeParse('Password1!').success, true);
+    assert.equal(passwordSchema.safeParse('short').success, false);
+    assert.equal(passwordSchema.safeParse('a'.repeat(73)).success, false);
+    assert.equal(passwordSchema.safeParse('ก'.repeat(25)).success, false);
   });
 });
 

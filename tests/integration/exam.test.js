@@ -759,9 +759,20 @@ describe('ฝั่งนักเรียน (listStudentExams / getStudentExa
     assert.equal(row.mySubmission.grade, 'B+');
   });
 
-  it('รายละเอียดข้อสอบสำหรับนักเรียน: ไม่มีเฉลย/คำอธิบาย', async () => {
+  it('รายละเอียดข้อสอบสำหรับนักเรียน: ก่อนเริ่มทำไม่คืนโจทย์ และเมื่อเริ่มทำแล้วคืนโจทย์โดยไม่มีเฉลย/คำอธิบาย', async () => {
     const { exam, student } = await setup();
+
+    // ก่อนเริ่มทำ (ยังไม่มี submission IN_PROGRESS) → questions ว่าง แต่บอก questionsCount
+    const beforeStart = await examService.getStudentExamDetail(exam.id, student.id, { clientIp: '10.0.0.1' });
+    assert.equal(beforeStart.questionsCount, 2);
+    assert.equal(beforeStart.questions.length, 0);
+
+    // เริ่มทำ → เห็นคำถาม แต่ไม่มีเฉลย/คำอธิบาย/คะแนน
+    const sub = await prisma.submission.create({
+      data: { examId: exam.id, studentId: student.id, status: 'IN_PROGRESS' },
+    });
     const detail = await examService.getStudentExamDetail(exam.id, student.id, { clientIp: '10.0.0.1' });
+    assert.equal(detail.questionsCount, 2);
     assert.equal(detail.questions.length, 2);
     for (const question of detail.questions) {
       assert.equal('explanation' in question, false);
@@ -769,6 +780,14 @@ describe('ฝั่งนักเรียน (listStudentExams / getStudentExa
       assert.equal('points' in question, false);
       for (const choice of question.choices) assert.equal('isCorrect' in choice, false);
     }
+
+    // หลังส่งแล้ว → ไม่คืนคำถามอีก
+    await prisma.submission.update({
+      where: { id: sub.id },
+      data: { status: 'SUBMITTED', submittedAt: new Date() },
+    });
+    const afterSubmit = await examService.getStudentExamDetail(exam.id, student.id, { clientIp: '10.0.0.1' });
+    assert.equal(afterSubmit.questions.length, 0);
   });
 
   it('ข้อสอบยังไม่เปิด → 403', async () => {

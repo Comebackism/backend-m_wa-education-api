@@ -6,7 +6,7 @@
  * - toCsv เติม BOM (U+FEFF) ให้ Excel อ่าน UTF-8 (ภาษาไทย) ได้ถูกต้อง
  */
 
-const FORMULA_PREFIX = /^[=+\-@\t\r]/;
+const FORMULA_PREFIX = /^[\s]*[=+\-@|]|^[\t\r\n]/;
 
 export function csvCell(value) {
   if (value === null || value === undefined) return '';

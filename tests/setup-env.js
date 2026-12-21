@@ -31,3 +31,4 @@ process.env.RATE_LIMIT_DISABLED = 'true';
 
 // ให้เทสต์จำลองการรันหลัง Cloudflare Tunnel ได้ (อ่าน CF-Connecting-IP)
 process.env.TRUST_PROXY = 'true';
+process.env.TRUST_CLOUDFLARE = 'true';

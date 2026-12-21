@@ -276,6 +276,21 @@ describe('extractBearerToken & authenticate', () => {
       () => auth({ headers: { authorization: `Bearer ${access}` } }, makeRes(), mock.fn()),
       (e) => e.statusCode === 401,
     );
+
+    const staleAuth = createAuthenticate({
+      findUser: async () => ({
+        id: 'u1',
+        role: 'TEACHER',
+        email: 't@x.com',
+        isActive: true,
+        tokenVersion: 2,
+      }),
+    });
+    const staleToken = signAccessToken({ id: 'u1', role: 'TEACHER', email: 't@x.com', tokenVersion: 1 });
+    await assert.rejects(
+      () => staleAuth({ headers: { authorization: `Bearer ${staleToken}` } }, makeRes(), mock.fn()),
+      (e) => e.statusCode === 401 && /เซสชันหมดอายุ/.test(e.message),
+    );
   });
 
   it('authenticate แนบ req.user และ req.tokenPayload เมื่อ token และบัญชีถูกต้อง', async () => {

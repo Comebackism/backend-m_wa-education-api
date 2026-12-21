@@ -5,6 +5,9 @@ import express from 'express';
 import { env } from '../../src/config/env.js';
 import {
   changePasswordLimiter,
+  globalApiLimiter,
+  heavyActionLimiter,
+  importLimiter,
   joinClassroomLimiter,
   loginLimiter,
   logoutLimiter,
@@ -209,6 +212,66 @@ describe('การบังคับใช้ 429 rate limit', () => {
             headers: { 'CF-Connecting-IP': '198.51.100.32', 'x-test-user': 'student-join-1' },
           });
           assert.equal(joinBlocked.status, 429);
+        },
+      );
+    });
+  });
+
+  it('importLimiter, heavyActionLimiter และ globalApiLimiter บังคับเพดาน 429', async () => {
+    await withRateLimitEnabled(async () => {
+      await withExpressApp(
+        (app) => {
+          app.post(
+            '/import',
+            (req, _res, next) => {
+              req.user = { id: req.headers['x-test-user'] };
+              next();
+            },
+            importLimiter,
+            (_req, res) => res.status(200).json({ ok: true }),
+          );
+          app.post(
+            '/heavy',
+            (req, _res, next) => {
+              req.user = { id: req.headers['x-test-user'] };
+              next();
+            },
+            heavyActionLimiter,
+            (_req, res) => res.status(200).json({ ok: true }),
+          );
+          app.get('/global', globalApiLimiter, (_req, res) => res.status(200).json({ ok: true }));
+        },
+        async (baseUrl) => {
+          for (let i = 0; i < 10; i += 1) {
+            const res = await fetch(`${baseUrl}/import`, {
+              method: 'POST',
+              headers: { 'CF-Connecting-IP': '198.51.100.40', 'x-test-user': 'imp-user' },
+            });
+            assert.equal(res.status, 200);
+          }
+          const impBlocked = await fetch(`${baseUrl}/import`, {
+            method: 'POST',
+            headers: { 'CF-Connecting-IP': '198.51.100.40', 'x-test-user': 'imp-user' },
+          });
+          assert.equal(impBlocked.status, 429);
+
+          for (let i = 0; i < 30; i += 1) {
+            const res = await fetch(`${baseUrl}/heavy`, {
+              method: 'POST',
+              headers: { 'CF-Connecting-IP': '198.51.100.41', 'x-test-user': 'heavy-user' },
+            });
+            assert.equal(res.status, 200);
+          }
+          const heavyBlocked = await fetch(`${baseUrl}/heavy`, {
+            method: 'POST',
+            headers: { 'CF-Connecting-IP': '198.51.100.41', 'x-test-user': 'heavy-user' },
+          });
+          assert.equal(heavyBlocked.status, 429);
+
+          const okGlobal = await fetch(`${baseUrl}/global`, {
+            headers: { 'CF-Connecting-IP': '198.51.100.42' },
+          });
+          assert.equal(okGlobal.status, 200);
         },
       );
     });

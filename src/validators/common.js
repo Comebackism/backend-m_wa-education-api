@@ -6,7 +6,22 @@ export const uuid = z.uuid();
 export const idParams = (key = 'id') => z.object({ [key]: uuid });
 
 /** query string แบบ optional */
-export const optionalQueryString = z.string().trim().min(1).optional();
+export const optionalQueryString = z.string().trim().min(1).max(100).optional();
+
+export const MIN_PASSWORD_LENGTH = 8;
+export const MAX_BCRYPT_BYTES = 72;
+
+export function isWithinBcryptByteLimit(value) {
+  return typeof value === 'string' && Buffer.byteLength(value, 'utf8') <= MAX_BCRYPT_BYTES;
+}
+
+export const passwordSchema = z
+  .string()
+  .min(MIN_PASSWORD_LENGTH, `รหัสผ่านต้องมีอย่างน้อย ${MIN_PASSWORD_LENGTH} ตัวอักษร`)
+  .max(MAX_BCRYPT_BYTES, `รหัสผ่านยาวได้ไม่เกิน ${MAX_BCRYPT_BYTES} ตัวอักษร`)
+  .refine(isWithinBcryptByteLimit, {
+    message: `รหัสผ่านยาวได้ไม่เกิน ${MAX_BCRYPT_BYTES} bytes (UTF-8)`,
+  });
 
 /** บังคับให้ query เป็น boolean */
 export const booleanQuery = z

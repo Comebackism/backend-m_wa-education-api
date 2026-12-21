@@ -10,12 +10,15 @@ const jsonMessage = (message) => ({
  * เพดานของ production ตรึงไว้ในโค้ด ไม่ขึ้นกับ env
  * เพื่อกันตั้ง env ผิดแล้วหลุดการกัน brute-force
  */
+const PROD_GLOBAL_API_LIMIT = 600; // ครั้ง / 15 นาที
 const PROD_LOGIN_LIMIT = 10; // ครั้ง / 15 นาที
 const PROD_REGISTER_LIMIT = 20; // ครั้ง / 1 ชั่วโมง
 const PROD_CHANGE_PASSWORD_LIMIT = 10; // ครั้ง / 15 นาที
 const PROD_REFRESH_LIMIT = 30; // ครั้ง / 15 นาที
 const PROD_LOGOUT_LIMIT = 30; // ครั้ง / 15 นาที
 const PROD_JOIN_CLASSROOM_LIMIT = 10; // ครั้ง / 15 นาที
+const PROD_IMPORT_LIMIT = 10; // ครั้ง / 15 นาที
+const PROD_HEAVY_ACTION_LIMIT = 30; // ครั้ง / 15 นาที
 
 /**
  * ปิด limiter เพื่อทดสอบได้ด้วย `RATE_LIMIT_DISABLED=true`
@@ -67,6 +70,14 @@ function createLimiter({
   });
 }
 
+/** กันยิง API รัว ๆ ระดับระบบ */
+export const globalApiLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: isProduction ? PROD_GLOBAL_API_LIMIT : env.GLOBAL_RATE_LIMIT_MAX,
+  keyGenerator: rateLimitKey,
+  message: 'เรียกใช้งานระบบถี่เกินไป กรุณาลองใหม่ภายหลัง',
+});
+
 /** กัน brute-force ที่ endpoint login (นับเฉพาะคำขอที่ล็อกอินไม่สำเร็จ) */
 export const loginLimiter = createLimiter({
   windowMs: 15 * 60 * 1000,
@@ -111,4 +122,20 @@ export const joinClassroomLimiter = createLimiter({
   keyGenerator: userOrIpRateLimitKey,
   skipSuccessfulRequests: true,
   message: 'ลองกรอกรหัสเข้าห้องเรียนผิดหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
+});
+
+/** กันนำเข้าไฟล์ขนาดใหญ่รัว ๆ */
+export const importLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: PROD_IMPORT_LIMIT,
+  keyGenerator: userOrIpRateLimitKey,
+  message: 'นำเข้าไฟล์หลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
+});
+
+/** กันเรียก endpoint ที่ใช้ทรัพยากรสูง (bcrypt/export) รัว ๆ */
+export const heavyActionLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: PROD_HEAVY_ACTION_LIMIT,
+  keyGenerator: userOrIpRateLimitKey,
+  message: 'ทำรายการนี้หลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
 });

@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../lib/errors.js';
-import { getOwnedExam, getOwnedSubmission, actorId, isAdminActor } from '../lib/access.js';
+import { getOwnedClassroom, getOwnedExam, getOwnedSubmission, actorId, isAdminActor } from '../lib/access.js';
 import { recalculateExamSubmissions, recalculateSubmission, round2 } from '../lib/grading.js';
 import { serializeTeacherSubmission, toNumber } from '../lib/serialize.js';
 import { toCsv } from '../lib/csv.js';
@@ -29,6 +29,7 @@ function buildSubmissionStudentFilter({ classroomId, q } = {}) {
 
 export async function listExamSubmissions(teacherId, examId, { status, classroomId, q, page, limit } = {}) {
   await getOwnedExam(teacherId, examId);
+  if (classroomId) await getOwnedClassroom(teacherId, classroomId);
 
   const where = {
     examId,
@@ -282,7 +283,12 @@ export async function releaseExamResults(teacherId, examId) {
  * ครอบคลุม: จำนวนใบตามสถานะ, งานที่ยังต้องตรวจ/รอปล่อยผล,
  * คะแนนเฉลี่ย–สูงสุด–ต่ำสุด, การกระจายเกรด และอัตราตอบถูกของแต่ละข้อ
  */
+function escapeLikePattern(value) {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 export async function getExamStats(teacherId, examId, { classroomId, q } = {}) {
+  if (classroomId) await getOwnedClassroom(teacherId, classroomId);
   const exam = await getOwnedExam(teacherId, examId, {
     questions: {
       orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
@@ -298,15 +304,15 @@ export async function getExamStats(teacherId, examId, { classroomId, q } = {}) {
       )`
     : Prisma.empty;
 
-  const likePattern = q ? `%${q}%` : null;
+  const likePattern = q ? `%${escapeLikePattern(q)}%` : null;
   const searchFilter = likePattern
     ? Prisma.sql`AND EXISTS (
         SELECT 1 FROM "users" AS u
         WHERE u."id" = s."studentId"
           AND (
-            u."fullName" ILIKE ${likePattern}
-            OR u."email" ILIKE ${likePattern}
-            OR COALESCE(u."studentCode", '') ILIKE ${likePattern}
+            u."fullName" ILIKE ${likePattern} ESCAPE '\\'
+            OR u."email" ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(u."studentCode", '') ILIKE ${likePattern} ESCAPE '\\'
           )
       )`
     : Prisma.empty;
@@ -466,6 +472,7 @@ const CSV_HEADERS = [
  */
 export async function exportExamResultsCsv(teacherId, examId, { status, classroomId, q } = {}) {
   const exam = await getOwnedExam(teacherId, examId);
+  if (classroomId) await getOwnedClassroom(teacherId, classroomId);
 
   const submissions = await prisma.submission.findMany({
     where: {
@@ -478,6 +485,7 @@ export async function exportExamResultsCsv(teacherId, examId, { status, classroo
       _count: { select: { answers: { where: { isCorrect: null } } } },
     },
     orderBy: [{ student: { studentCode: 'asc' } }, { student: { fullName: 'asc' } }],
+    take: 5000,
   });
 
   const totalsPoints = toNumber(exam.totalsPoints);

@@ -26,3 +26,14 @@ export function emitToUsers(userIds, event, payload = {}) {
   const unique = [...new Set((userIds ?? []).filter(Boolean))];
   return unique.reduce((count, userId) => count + (emitToUser(userId, event, payload) > 0 ? 1 : 0), 0);
 }
+
+/** ตัดการเชื่อมต่อทุก socket ของผู้ใช้คนหนึ่งทันที (เช่น เมื่อเปลี่ยนรหัสผ่าน/ระงับบัญชี) */
+export function disconnectUserSockets(userId) {
+  const io = getIO();
+  if (!io || !userId) return 0;
+
+  const room = Room.user(userId);
+  const count = io.sockets.adapter.rooms.get(room)?.size ?? 0;
+  if (count > 0) io.in(room).disconnectSockets(true);
+  return count;
+}

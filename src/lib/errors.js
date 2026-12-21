@@ -46,9 +46,14 @@ function defaultCode(statusCode) {
   return 'INTERNAL_ERROR';
 }
 
-/** ตัดฟิลด์ลับออกจาก user object ก่อนส่งกลับ */
+/** ตัดฟิลด์ลับ/ฟิลด์ภายในออกจาก user object ก่อนส่งกลับ */
 export function publicUser(user) {
   if (!user) return null;
-  const { passwordHash: _passwordHash, ...rest } = user;
+  const {
+    passwordHash: _passwordHash,
+    tokenVersion: _tokenVersion,
+    createdById: _createdById,
+    ...rest
+  } = user;
   return rest;
 }

@@ -1,4 +1,5 @@
 import { parseTabularFileRows } from './tabularFile.js';
+import { MAX_BCRYPT_BYTES, MIN_PASSWORD_LENGTH, isWithinBcryptByteLimit } from '../validators/common.js';
 
 /**
  * นำเข้ารายชื่อนักเรียนจากไฟล์ CSV / Excel (.xlsx)
@@ -32,8 +33,6 @@ const COLUMN_LABEL = {
 
 const MAX_NAME_LENGTH = 200;
 const MAX_CODE_LENGTH = 50;
-const MIN_PASSWORD_LENGTH = 8;
-const MAX_PASSWORD_LENGTH = 72;
 
 // ตรวจแบบหลวม ๆ พอ: มี @ หนึ่งตัว และมีจุดในโดเมน (ตรงกับที่ backend รับได้จริง)
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -139,8 +138,10 @@ export function rowsToStudents(rows) {
     // --- รหัสผ่าน (เว้นว่างได้ → ระบบสุ่มให้) --------------------------------
     const password = cellText(read('password'));
     if (password) {
-      if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
-        problems.push(`รหัสผ่านต้องยาว ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} ตัวอักษร`);
+      if (password.length < MIN_PASSWORD_LENGTH || !isWithinBcryptByteLimit(password)) {
+        problems.push(
+          `รหัสผ่านต้องยาว ${MIN_PASSWORD_LENGTH}–${MAX_BCRYPT_BYTES} ตัวอักษร (และไม่เกิน ${MAX_BCRYPT_BYTES} bytes)`,
+        );
       } else if (studentCode && password === studentCode) {
         problems.push('รหัสผ่านต้องไม่ซ้ำกับรหัสนักเรียน');
       }

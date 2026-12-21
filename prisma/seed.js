@@ -25,7 +25,11 @@ const STUDENTS = [
   { email: 'student3@demo.local', password: 'Student123!', fullName: 'สมศรี ตั้งใจ', studentCode: 'S003' },
 ];
 /// บัญชีผู้ดูแล: เข้าสู่ระบบได้ทั้งช่องทางนักเรียนและครู
-const ADMIN = { email: 'foqw007100@gmail.com', password: 'wa1234', fullName: 'ผู้ดูแลระบบ (เดโม)' };
+const ADMIN = {
+  email: process.env.SEED_ADMIN_EMAIL ?? 'admin@demo.local',
+  password: process.env.SEED_ADMIN_PASSWORD ?? 'Admin123!',
+  fullName: 'ผู้ดูแลระบบ (เดโม)',
+};
 
 const JOIN_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -42,6 +46,17 @@ function daysFromNow(days) {
 }
 
 async function main() {
+  if (process.env.NODE_ENV === 'production') {
+    if (process.env.ALLOW_SEED_IN_PRODUCTION !== 'true') {
+      throw new Error('ห้ามรัน seed ใน production (ตั้ง ALLOW_SEED_IN_PRODUCTION=true หากต้องการรันจริง)');
+    }
+    const adminEmail = process.env.SEED_ADMIN_EMAIL?.trim();
+    const adminPassword = process.env.SEED_ADMIN_PASSWORD;
+    if (!adminEmail || !adminPassword || adminPassword.length < 12) {
+      throw new Error('ใน production ต้องระบุ SEED_ADMIN_EMAIL และ SEED_ADMIN_PASSWORD (อย่างน้อย 12 ตัวอักษร)');
+    }
+  }
+
   const existingTeacher = await prisma.user.findUnique({ where: { email: TEACHER.email } });
   if (existingTeacher) {
     console.log('[seed] demo data already exists — skipping (use `npm run reset` to start over)');

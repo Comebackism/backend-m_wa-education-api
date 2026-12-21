@@ -10,28 +10,25 @@ import {
   logoutLimiter,
 } from '../middleware/rateLimit.js';
 import { publicUser } from '../lib/errors.js';
+import { passwordSchema } from '../validators/common.js';
 import * as authService from '../services/auth.service.js';
 
 const router = Router();
 
-const MAX_BCRYPT_BYTES = 72;
 const emailSchema = z.string().trim().toLowerCase().pipe(z.email().max(255));
-const passwordSchema = z
-  .string()
-  .min(8, 'รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร')
-  .max(MAX_BCRYPT_BYTES, `รหัสผ่านยาวได้ไม่เกิน ${MAX_BCRYPT_BYTES} ตัวอักษร`)
-  .refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_BCRYPT_BYTES, {
-    message: `รหัสผ่านยาวได้ไม่เกิน ${MAX_BCRYPT_BYTES} bytes (UTF-8)`,
-  });
 const fullNameSchema = z.string().trim().min(1, 'ต้องระบุชื่อ-นามสกุล').max(200);
 
-const teacherRegisterSchema = z.object({
+const baseRegisterSchema = z.object({
   email: emailSchema,
   password: passwordSchema,
   fullName: fullNameSchema,
 });
 
-const studentRegisterSchema = teacherRegisterSchema.extend({
+const teacherRegisterSchema = baseRegisterSchema.extend({
+  inviteCode: z.string().min(1).max(200).optional(),
+});
+
+const studentRegisterSchema = baseRegisterSchema.extend({
   studentCode: z.string().trim().min(1).max(50).optional(),
   joinCode: z.string().trim().min(4).max(20).optional(),
 });

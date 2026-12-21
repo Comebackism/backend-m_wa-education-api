@@ -8,6 +8,7 @@
 
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
+export const UNPAGINATED_MAX_ROWS = 500;
 
 /**
  * อ่านค่า page/limit จาก query ที่ผ่านการ validate แล้ว
@@ -46,11 +47,17 @@ export function buildPaginationMeta(pagination, total) {
  * @param {object|null} pagination ผลจาก parsePagination()
  * @param {(args?: {skip?:number, take?:number}) => Promise<any[]>} findMany
  * @param {() => Promise<number>} count
+ * @param {{maxUnpaginated?: number}} [options]
  * @returns {Promise<{items: any[], pagination: object|null}>}
  */
-export async function runPaginated(pagination, findMany, count) {
+export async function runPaginated(
+  pagination,
+  findMany,
+  count,
+  { maxUnpaginated = UNPAGINATED_MAX_ROWS } = {},
+) {
   if (!pagination) {
-    return { items: await findMany(), pagination: null };
+    return { items: await findMany({ take: maxUnpaginated }), pagination: null };
   }
 
   const [items, total] = await Promise.all([

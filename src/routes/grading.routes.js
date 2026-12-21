@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
 import { authenticate, teacherOnly } from '../middleware/auth.js';
+import { heavyActionLimiter } from '../middleware/rateLimit.js';
 import { idParams, optionalQueryString, uuid, withPagination } from '../validators/common.js';
 import * as gradingService from '../services/grading.service.js';
 
@@ -51,6 +52,7 @@ router.get(
 // ส่งออกผลคะแนนทั้งชุดเป็น CSV (รองรับ ?status=, ?classroomId=, ?q=)
 router.get(
   '/exams/:examId/export',
+  heavyActionLimiter,
   validate({
     params: idParams('examId'),
     query: z.object({ status: submissionStatus.optional(), ...gradingFilterFields }),

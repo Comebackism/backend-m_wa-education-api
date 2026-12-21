@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
+  UNPAGINATED_MAX_ROWS,
   buildPaginationMeta,
   parsePagination,
   runPaginated,
@@ -88,12 +89,13 @@ describe('buildPaginationMeta', () => {
 });
 
 describe('runPaginated', () => {
-  it('ไม่มี pagination → เรียก findMany เปล่า ๆ และไม่ต้อง count', async () => {
+  it('ไม่มี pagination → ส่ง take: UNPAGINATED_MAX_ROWS (500) และไม่ต้อง count', async () => {
     let countCalled = false;
+    assert.equal(UNPAGINATED_MAX_ROWS, 500);
     const result = await runPaginated(
       null,
       async (args) => {
-        assert.equal(args, undefined);
+        assert.deepEqual(args, { take: UNPAGINATED_MAX_ROWS });
         return [1, 2, 3];
       },
       async () => {
@@ -104,6 +106,19 @@ describe('runPaginated', () => {
 
     assert.deepEqual(result, { items: [1, 2, 3], pagination: null });
     assert.equal(countCalled, false);
+  });
+
+  it('ปรับ maxUnpaginated เองได้', async () => {
+    const result = await runPaginated(
+      null,
+      async (args) => {
+        assert.deepEqual(args, { take: 50 });
+        return ['x'];
+      },
+      async () => 1,
+      { maxUnpaginated: 50 },
+    );
+    assert.deepEqual(result, { items: ['x'], pagination: null });
   });
 
   it('มี pagination → ส่ง skip/take และคืน meta จาก count', async () => {

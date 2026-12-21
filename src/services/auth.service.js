@@ -1,7 +1,10 @@
+import { timingSafeEqual } from 'node:crypto';
 import { ApiError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
+import { env, isProduction } from '../config/env.js';
 import { hashPassword, verifyPassword } from '../lib/password.js';
 import { hashToken, signAccessToken, signRefreshToken, verifyRefreshToken } from '../lib/jwt.js';
+import { disconnectUserSockets } from '../realtime/emit.js';
 
 const REVOKED_TOKEN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -35,7 +38,27 @@ async function issueTokens(user, userAgent, db = prisma) {
   return { accessToken, refreshToken, expiresAt: new Date(payload.exp * 1000) };
 }
 
-export async function registerTeacher({ email, password, fullName }, userAgent) {
+export function assertTeacherRegistrationAllowed(
+  inviteCode,
+  { expectedCode = env.TEACHER_INVITE_CODE, production = isProduction } = {},
+) {
+  if (!expectedCode) {
+    if (production) {
+      throw ApiError.forbidden('ปิดการสมัครครูแบบสาธารณะในระบบ production');
+    }
+    return;
+  }
+
+  const provided = typeof inviteCode === 'string' ? Buffer.from(inviteCode, 'utf8') : Buffer.alloc(0);
+  const expected = Buffer.from(expectedCode, 'utf8');
+  if (provided.length === 0 || provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+    throw ApiError.forbidden('รหัสเชิญสำหรับสมัครครูไม่ถูกต้องหรือไม่ได้รับอนุญาต');
+  }
+}
+
+export async function registerTeacher({ email, password, fullName, inviteCode }, userAgent) {
+  assertTeacherRegistrationAllowed(inviteCode);
+
   const normalizedEmail = email.trim().toLowerCase();
   const exists = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (exists) throw ApiError.conflict('อีเมลนี้ถูกใช้งานแล้ว');
@@ -57,6 +80,11 @@ export async function registerStudent({ email, password, fullName, studentCode, 
   if (studentCode) {
     const codeTaken = await prisma.user.findUnique({ where: { studentCode } });
     if (codeTaken) throw ApiError.conflict('รหัสนักเรียนนี้ถูกใช้งานแล้ว');
+  }
+
+  if (normalizedJoinCode) {
+    const classroom = await prisma.classroom.findUnique({ where: { joinCode: normalizedJoinCode } });
+    if (!classroom) throw ApiError.notFound('ไม่พบห้องเรียนที่ตรงกับรหัสที่ให้มา');
   }
 
   const passwordHash = await hashPassword(password);
@@ -115,17 +143,25 @@ export async function changePassword(user, { currentPassword, newPassword }, use
   const ok = await verifyPassword(currentPassword, user.passwordHash);
   if (!ok) throw ApiError.badRequest('รหัสผ่านปัจจุบันไม่ถูกต้อง');
 
-  const updated = await prisma.user.update({
-    where: { id: user.id },
-    data: { passwordHash: await hashPassword(newPassword) },
+  const passwordHash = await hashPassword(newPassword);
+
+  const result = await prisma.$transaction(async (tx) => {
+    const updated = await tx.user.update({
+      where: { id: user.id },
+      data: { passwordHash, tokenVersion: { increment: 1 } },
+    });
+
+    await tx.refreshToken.updateMany({
+      where: { userId: user.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+
+    const tokens = await issueTokens(updated, userAgent, tx);
+    return { user: updated, tokens };
   });
 
-  await prisma.refreshToken.updateMany({
-    where: { userId: user.id, revokedAt: null },
-    data: { revokedAt: new Date() },
-  });
-
-  return { user: updated, tokens: await issueTokens(updated, userAgent) };
+  disconnectUserSockets(user.id);
+  return result;
 }
 
 /** ต่ออายุ token (rotate: refresh token เก่าถูกเพิกถอนแบบ atomic และตรวจการ replay) */
@@ -150,12 +186,16 @@ export async function refresh(refreshToken, userAgent) {
     if (!stored) return { status: 'INVALID' };
 
     if (stored.revokedAt) {
-      // Replay detected: เพิกถอน refresh token ที่ยังใช้งานอยู่ทั้งหมดของผู้ใช้คนนี้
+      // Replay detected: เพิกถอน access + refresh token ทั้งหมดของผู้ใช้คนนี้
+      await tx.user.update({
+        where: { id: stored.userId },
+        data: { tokenVersion: { increment: 1 } },
+      });
       await tx.refreshToken.updateMany({
         where: { userId: stored.userId, revokedAt: null },
         data: { revokedAt: now },
       });
-      return { status: 'REVOKED' };
+      return { status: 'REVOKED', userId: stored.userId };
     }
 
     if (stored.expiresAt <= now) {
@@ -167,11 +207,15 @@ export async function refresh(refreshToken, userAgent) {
       data: { revokedAt: now },
     });
     if (rotated.count === 0) {
+      await tx.user.update({
+        where: { id: stored.userId },
+        data: { tokenVersion: { increment: 1 } },
+      });
       await tx.refreshToken.updateMany({
         where: { userId: stored.userId, revokedAt: null },
         data: { revokedAt: now },
       });
-      return { status: 'REVOKED' };
+      return { status: 'REVOKED', userId: stored.userId };
     }
 
     const user = await tx.user.findUnique({ where: { id: payload.sub } });
@@ -191,6 +235,9 @@ export async function refresh(refreshToken, userAgent) {
     return { status: 'OK', user, tokens };
   });
 
+  if (outcome.status === 'REVOKED' && outcome.userId) {
+    disconnectUserSockets(outcome.userId);
+  }
   if (outcome.status === 'INVALID_USER') {
     throw ApiError.unauthorized('ไม่พบผู้ใช้ หรือบัญชีถูกระงับ');
   }

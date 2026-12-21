@@ -22,7 +22,7 @@ let io = null;
 const defaultFindUser = (id) =>
   prisma.user.findUnique({
     where: { id },
-    select: { id: true, role: true, email: true, isActive: true },
+    select: { id: true, role: true, email: true, isActive: true, tokenVersion: true },
   });
 
 async function verifyActiveAccessSocket(token, findUser) {
@@ -48,13 +48,27 @@ async function verifyActiveAccessSocket(token, findUser) {
     return { error: 'UNAUTHORIZED: ไม่พบผู้ใช้ หรือบัญชีถูกระงับการใช้งาน' };
   }
 
+  if ((payload.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
+    return { error: 'UNAUTHORIZED: เซสชันถูกยกเลิกแล้ว' };
+  }
+
   return { user, payload };
 }
 
-export function initRealtime(httpServer, { findUser = defaultFindUser } = {}) {
+export function initRealtime(
+  httpServer,
+  {
+    findUser = defaultFindUser,
+    maxConnectionsPerUser = 5,
+    maxEventsPerWindow = 20,
+    eventWindowMs = 10_000,
+    reverifyIntervalMs = 30_000,
+  } = {},
+) {
   io = new Server(httpServer, {
     // ปิด serve client SDK จาก backend เพราะ frontend import จาก npm เอง
     serveClient: false,
+    maxHttpBufferSize: 16 * 1024,
     cors: { origin: corsOrigins },
   });
 
@@ -69,6 +83,11 @@ export function initRealtime(httpServer, { findUser = defaultFindUser } = {}) {
     const result = await verifyActiveAccessSocket(token, findUser);
     if (result.error) return next(new Error(result.error));
 
+    const activeCount = io.sockets.adapter.rooms.get(Room.user(result.user.id))?.size ?? 0;
+    if (activeCount >= maxConnectionsPerUser) {
+      return next(new Error('TOO_MANY_CONNECTIONS: เชื่อมต่อพร้อมกันเกินจำนวนที่กำหนด'));
+    }
+
     socket.user = { id: result.user.id, role: result.user.role, email: result.user.email };
     socket.data.accessToken = token;
     socket.data.tokenExp = result.payload.exp;
@@ -78,6 +97,13 @@ export function initRealtime(httpServer, { findUser = defaultFindUser } = {}) {
   io.on('connection', (socket) => {
     const { id, role } = socket.user;
     const room = Room.user(id);
+    if ((io.sockets.adapter.rooms.get(room)?.size ?? 0) >= maxConnectionsPerUser) {
+      socket.disconnect(true);
+      return;
+    }
+
+    socket.data.lastVerifiedAt = Date.now();
+    socket.data.eventWindow = { count: 0, start: Date.now() };
 
     // ตัดการเชื่อมต่ออัตโนมัติเมื่อ access token หมดอายุ
     let expiryTimer = null;
@@ -99,13 +125,36 @@ export function initRealtime(httpServer, { findUser = defaultFindUser } = {}) {
       if (expiryTimer) clearTimeout(expiryTimer);
     });
 
-    // ตรวจอายุ token และสถานะบัญชีซ้ำทุกครั้งที่มี event เข้ามาทาง socket
+    // ตรวจ rate limit + JWT + สถานะบัญชี (reverify DB ตามรอบเวลา)
     socket.use(async (_packet, next) => {
-      const result = await verifyActiveAccessSocket(socket.data.accessToken, findUser);
-      if (result.error) {
-        socket.disconnect(true);
-        return next(new Error(result.error));
+      const now = Date.now();
+      const win = socket.data.eventWindow;
+      if (now - win.start >= eventWindowMs) {
+        win.count = 0;
+        win.start = now;
       }
+      win.count += 1;
+      if (win.count > maxEventsPerWindow) {
+        socket.disconnect(true);
+        return next(new Error('TOO_MANY_REQUESTS: ส่งคำขอถี่เกินกำหนด'));
+      }
+
+      try {
+        verifyAccessToken(socket.data.accessToken);
+      } catch {
+        socket.disconnect(true);
+        return next(new Error('UNAUTHORIZED: token ไม่ถูกต้องหรือหมดอายุ'));
+      }
+
+      if (reverifyIntervalMs === 0 || now - socket.data.lastVerifiedAt >= reverifyIntervalMs) {
+        const result = await verifyActiveAccessSocket(socket.data.accessToken, findUser);
+        socket.data.lastVerifiedAt = now;
+        if (result.error) {
+          socket.disconnect(true);
+          return next(new Error(result.error));
+        }
+      }
+
       return next();
     });
 

@@ -36,6 +36,9 @@ export function createAuthenticate({ findUser = (id) => prisma.user.findUnique({
     if (!user || !user.isActive) {
       throw ApiError.unauthorized('ไม่พบผู้ใช้ หรือบัญชีถูกระงับการใช้งาน');
     }
+    if ((payload.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
+      throw ApiError.unauthorized('เซสชันหมดอายุแล้ว กรุณาเข้าสู่ระบบใหม่');
+    }
 
     req.user = user;
     req.tokenPayload = payload;

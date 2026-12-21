@@ -6,6 +6,7 @@ import { corsOrigins, docsEnabled, env, isProduction, trustProxy } from './confi
 import apiRoutes from './routes/index.js';
 import docsRoutes from './routes/docs.routes.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
+import { globalApiLimiter } from './middleware/rateLimit.js';
 
 export function createApp() {
   const app = express();
@@ -29,7 +30,7 @@ export function createApp() {
     res.json({ status: 'ok', uptime: process.uptime(), timestamp: new Date().toISOString() });
   });
 
-  app.use('/api', apiRoutes);
+  app.use('/api', globalApiLimiter, apiRoutes);
 
   // Swagger UI + OpenAPI spec (ปิดได้ด้วย DOCS_ENABLED=false)
   if (docsEnabled) {

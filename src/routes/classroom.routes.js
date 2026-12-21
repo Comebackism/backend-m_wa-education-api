@@ -2,9 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
 import { authenticate, studentOnly, teacherOnly } from '../middleware/auth.js';
-import { joinClassroomLimiter } from '../middleware/rateLimit.js';
+import { heavyActionLimiter, importLimiter, joinClassroomLimiter } from '../middleware/rateLimit.js';
 import { uploadSingleFile } from '../middleware/upload.js';
-import { idParams, uuid, booleanQuery, withPagination } from '../validators/common.js';
+import { idParams, uuid, booleanQuery, withPagination, passwordSchema } from '../validators/common.js';
 import { ApiError } from '../lib/errors.js';
 import * as classroomService from '../services/classroom.service.js';
 
@@ -37,7 +37,7 @@ const addStudentBody = z.object({
   email: z.email().optional(),
   studentCode: z.string().trim().min(1).max(50).optional(),
   fullName: z.string().trim().min(1).max(200).optional(),
-  password: z.string().min(8).max(72).optional(),
+  password: passwordSchema.optional(),
 });
 
 const classroomIdParams = idParams('classroomId');
@@ -100,24 +100,30 @@ router.get(
 );
 
 // ส่งออกรายชื่อนักเรียนในห้องเป็น CSV
-router.get('/:classroomId/students/export', validate({ params: classroomIdParams }), async (req, res) => {
-  const { filename, classroomName, content } = await classroomService.exportClassroomStudentsCsv(
-    req.user,
-    req.params.classroomId,
-  );
+router.get(
+  '/:classroomId/students/export',
+  heavyActionLimiter,
+  validate({ params: classroomIdParams }),
+  async (req, res) => {
+    const { filename, classroomName, content } = await classroomService.exportClassroomStudentsCsv(
+      req.user,
+      req.params.classroomId,
+    );
 
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader(
-    'Content-Disposition',
-    `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(`${classroomName}-students.csv`)}`,
-  );
-  res.send(content);
-});
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(`${classroomName}-students.csv`)}`,
+    );
+    res.send(content);
+  },
+);
 
 // นำเข้ารายชื่อนักเรียนจากไฟล์ CSV / .xlsx (multipart, ฟิลด์ชื่อ "file")
 // ?dryRun=true → ตรวจไฟล์และพรีวิวโดยไม่บันทึก
 router.post(
   '/:classroomId/students/import',
+  importLimiter,
   validate({ params: classroomIdParams, query: z.object({ dryRun: booleanQuery }) }),
   uploadSingleFile('file'),
   async (req, res) => {
@@ -137,6 +143,7 @@ router.post(
 // เพิ่มนักเรียนเข้าห้อง (ปุ่ม "+")
 router.post(
   '/:classroomId/students',
+  heavyActionLimiter,
   validate({
     params: classroomIdParams,
     body: addStudentBody.refine((data) => Boolean(data.studentId || data.email || data.studentCode), {

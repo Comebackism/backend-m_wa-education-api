@@ -6,7 +6,7 @@ import { io as ioClient } from 'socket.io-client';
 
 import { env } from '../../src/config/env.js';
 import { signAccessToken, signRefreshToken } from '../../src/lib/jwt.js';
-import { emitToUser, emitToUsers } from '../../src/realtime/emit.js';
+import { disconnectUserSockets, emitToUser, emitToUsers } from '../../src/realtime/emit.js';
 import { RealtimeClientEvent, RealtimeEvent, Room } from '../../src/realtime/events.js';
 import { closeRealtime, getIO, initRealtime, isRealtimeReady } from '../../src/realtime/index.js';
 
@@ -29,6 +29,11 @@ describe('emit (ยังไม่ init io)', () => {
   it('emitToUsers ตัดค่าซ้ำและค่าว่าง', () => {
     assert.equal(emitToUsers(['a', 'a', 'b', null, ''], 'x'), 0);
     assert.equal(emitToUsers(undefined, 'x'), 0);
+  });
+
+  it('disconnectUserSockets ยังไม่ init io → คืน 0', () => {
+    assert.equal(disconnectUserSockets('user-1'), 0);
+    assert.equal(disconnectUserSockets(null), 0);
   });
 });
 
@@ -63,7 +68,13 @@ describe('index (ยังไม่ init)', () => {
 describe('realtime auth & session re-verification (mock findUser)', () => {
   let server;
   let baseUrl;
-  const userState = { id: 'user-rt-1', role: 'TEACHER', email: 'rt@test.local', isActive: true };
+  const userState = {
+    id: 'user-rt-1',
+    role: 'TEACHER',
+    email: 'rt@test.local',
+    isActive: true,
+    tokenVersion: 0,
+  };
 
   function onceEvent(socket, event, timeoutMs = 5_000) {
     return new Promise((resolve, reject) => {
@@ -93,6 +104,10 @@ describe('realtime auth & session re-verification (mock findUser)', () => {
     server = createServer();
     initRealtime(server, {
       findUser: async (id) => (id === userState.id ? { ...userState } : null),
+      maxConnectionsPerUser: 2,
+      maxEventsPerWindow: 3,
+      eventWindowMs: 200,
+      reverifyIntervalMs: 0,
     });
     server.listen(0);
     await new Promise((resolve) => server.once('listening', resolve));
@@ -178,5 +193,76 @@ describe('realtime auth & session re-verification (mock findUser)', () => {
     const reason = await onceEvent(socket, 'disconnect', 5_000);
     assert.ok(reason);
     socket.close();
+  });
+
+  it('ปฏิเสธและตัดการเชื่อมต่อเมื่อ tokenVersion ไม่ตรง และ disconnectUserSockets ตัด socket ทันที', async () => {
+    userState.isActive = true;
+    userState.tokenVersion = 2;
+
+    const oldSocket = ioClient(baseUrl, {
+      auth: { token: signAccessToken({ ...userState, tokenVersion: 1 }) },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    const err = await expectConnectError(oldSocket);
+    assert.match(err.message, /UNAUTHORIZED/);
+    oldSocket.close();
+
+    const s1 = ioClient(baseUrl, {
+      auth: { token: signAccessToken(userState) },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    await onceEvent(s1, RealtimeEvent.CONNECTED);
+
+    const disconnectedPromise = onceEvent(s1, 'disconnect');
+    assert.equal(disconnectUserSockets(userState.id), 1);
+    await disconnectedPromise;
+    assert.equal(disconnectUserSockets(userState.id), 0);
+    s1.close();
+    userState.tokenVersion = 0;
+  });
+
+  it('จำกัดจำนวน socket ต่อ user และ rate limit ต่อ event window', async () => {
+    userState.isActive = true;
+    userState.tokenVersion = 0;
+    const token = signAccessToken(userState);
+
+    const s1 = ioClient(baseUrl, {
+      auth: { token },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    await onceEvent(s1, RealtimeEvent.CONNECTED);
+
+    const s2 = ioClient(baseUrl, {
+      auth: { token },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    await onceEvent(s2, RealtimeEvent.CONNECTED);
+
+    const s3 = ioClient(baseUrl, {
+      auth: { token },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    const tooManyErr = await expectConnectError(s3);
+    assert.match(tooManyErr.message, /TOO_MANY_CONNECTIONS/);
+    s3.close();
+    s2.close();
+
+    // ยิง ping เกิน maxEventsPerWindow (3) → โดนตัดการเชื่อมต่อ
+    const disconnected = onceEvent(s1, 'disconnect');
+    for (let i = 0; i < 4; i += 1) {
+      s1.emit(RealtimeClientEvent.PING);
+    }
+    await disconnected;
+    s1.close();
   });
 });

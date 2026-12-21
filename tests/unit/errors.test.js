@@ -72,10 +72,18 @@ describe('ApiError', () => {
 });
 
 describe('publicUser', () => {
-  it('ตัด passwordHash ออก', () => {
-    const result = publicUser({ id: 'u1', email: 'a@b.c', passwordHash: 'secret' });
+  it('ตัด passwordHash, tokenVersion และ createdById ออก', () => {
+    const result = publicUser({
+      id: 'u1',
+      email: 'a@b.c',
+      passwordHash: 'secret',
+      tokenVersion: 2,
+      createdById: 'teacher-1',
+    });
     assert.deepEqual(result, { id: 'u1', email: 'a@b.c' });
     assert.equal('passwordHash' in result, false);
+    assert.equal('tokenVersion' in result, false);
+    assert.equal('createdById' in result, false);
   });
 
   it('null/undefined → null', () => {

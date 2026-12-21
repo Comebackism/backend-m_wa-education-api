@@ -142,11 +142,13 @@ export const openApiDocument = {
       post: {
         tags: ['Auth'],
         summary: 'ครูสมัครสมาชิก',
+        description:
+          'ใน production ต้องระบุ `inviteCode` ที่ตรงกับ `TEACHER_INVITE_CODE` (หากไม่ตั้งค่าใน production จะปิดการสมัครครูแบบสาธารณะ)',
         security: [],
         requestBody: body(ref('TeacherRegisterInput')),
         responses: {
           ...created('สมัครสำเร็จ คืนผู้ใช้ + token', ref('AuthResponse')),
-          ...pick(400, 409, 429, 500),
+          ...pick(400, 403, 409, 429, 500),
         },
       },
     },
@@ -434,7 +436,7 @@ export const openApiDocument = {
               temporaryPassword: { type: 'string', nullable: true, description: 'มีค่าเฉพาะเมื่อสร้างบัญชีใหม่' },
             },
           }),
-          ...pick(400, 401, 403, 404, 409, 500),
+          ...pick(400, 401, 403, 404, 409, 429, 500),
         },
       },
     },
@@ -449,7 +451,7 @@ export const openApiDocument = {
             description: 'ไฟล์ CSV ของรายชื่อนักเรียน (Content-Disposition: attachment)',
             content: { 'text/csv': { schema: { type: 'string' } } },
           },
-          ...pick(400, 401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 429, 500),
         },
       },
     },
@@ -544,7 +546,7 @@ export const openApiDocument = {
               },
             },
           }),
-          ...pick(400, 401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 429, 500),
         },
       },
     },
@@ -605,7 +607,7 @@ export const openApiDocument = {
             type: 'object',
             properties: { student: ref('User'), temporaryPassword: { type: 'string', nullable: true } },
           }),
-          ...pick(400, 401, 403, 404, 409, 500),
+          ...pick(400, 401, 403, 404, 409, 429, 500),
         },
       },
     },
@@ -676,7 +678,7 @@ export const openApiDocument = {
             required: ['password'],
             properties: { password: { type: 'string' } },
           }),
-          ...pick(400, 401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 429, 500),
         },
       },
     },
@@ -868,12 +870,13 @@ export const openApiDocument = {
             items: {
               type: 'array',
               minItems: 1,
+              maxItems: 500,
               items: {
                 type: 'object',
                 required: ['id', 'order'],
                 properties: {
                   id: { type: 'string', format: 'uuid' },
-                  order: { type: 'integer', minimum: 0 },
+                  order: { type: 'integer', minimum: 0, maximum: 10000 },
                 },
               },
             },
@@ -999,7 +1002,7 @@ export const openApiDocument = {
             description: 'ไฟล์ไม่ถูกต้อง / มีแถวผิด (ดูรายละเอียดใน `error.details`) / ไม่ได้แนบไฟล์',
             content: json(ref('Error')),
           },
-          ...pick(401, 403, 404, 409, 500),
+          ...pick(401, 403, 404, 409, 429, 500),
         },
       },
     },
@@ -1214,7 +1217,7 @@ export const openApiDocument = {
             description: 'ไฟล์ CSV ของผลคะแนน (Content-Disposition: attachment)',
             content: { 'text/csv': { schema: { type: 'string' } } },
           },
-          ...pick(400, 401, 403, 404, 500),
+          ...pick(400, 401, 403, 404, 429, 500),
         },
       },
     },
@@ -1315,7 +1318,9 @@ export const openApiDocument = {
         tags: ['Student — My'],
         summary: 'รายละเอียดข้อสอบสำหรับนักเรียน (ไม่มีเฉลย)',
         description:
-          'ตัด `isCorrect` / `explanation` / `referenceText` / `points` ออกทั้งหมด พร้อมแนบคำตอบที่เคยบันทึกไว้ · `mySubmission` ไม่มีคะแนน/เกรดจนกว่าจะ `RELEASED` · ถ้าข้อสอบตั้ง `allowedIpRanges` ไว้และ IP ผู้เรียกไม่อยู่ในรายการ จะได้ `403`',
+          'ตัด `isCorrect` / `explanation` / `referenceText` / `points` ออกทั้งหมด · ' +
+          'จะคืนรายการ `questions` เฉพาะเมื่อนักเรียนเริ่มทำ (`POST /submissions`) และใบตอบยังเป็น `IN_PROGRESS` (และยังไม่หมดเวลา) เท่านั้น — ก่อนเริ่มทำจะคืน `questions: []` พร้อม `questionsCount` · ' +
+          '`mySubmission` ไม่มีคะแนน/เกรดจนกว่าจะ `RELEASED` · ถ้าข้อสอบตั้ง `allowedIpRanges` ไว้และ IP ผู้เรียกไม่อยู่ในรายการ จะได้ `403`',
         responses: {
           ...ok('กระดาษข้อสอบ', {
             type: 'object',
@@ -1418,7 +1423,7 @@ export const openApiDocument = {
         tags: ['Student — My'],
         summary: 'ส่งข้อสอบ',
         description:
-          'ปรนัยตรวจอัตโนมัติทันที แต่ **ยังไม่คืนคะแนน/เกรด** จนกว่าครูจะปล่อยผล (`RELEASED`) · สถานะเป็น `SUBMITTED` ("ส่งแล้ว รอตรวจ") · ส่งซ้ำจะได้ `409`',
+          'ปรนัยตรวจอัตโนมัติทันที แต่ **ยังไม่คืนคะแนน/เกรด** จนกว่าครูจะปล่อยผล (`RELEASED`) · สถานะเป็น `SUBMITTED` ("ส่งแล้ว รอตรวจ") · ส่งซ้ำจะได้ `409` · ตรวจ `allowedIpRanges` ด้วยหากข้อสอบตั้งไว้',
         requestBody: {
           required: false,
           content: json({ type: 'object', properties: { displayMode: ref('DisplayMode') } }),
@@ -1551,6 +1556,12 @@ export const openApiDocument = {
           email: { type: 'string', format: 'email', maxLength: 255 },
           password: { type: 'string', minLength: 8, maxLength: 72 },
           fullName: { type: 'string', maxLength: 200 },
+          inviteCode: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 200,
+            description: 'รหัสเชิญสำหรับสมัครครู (จำเป็นใน production เมื่อเปิดรับสมัครครู)',
+          },
         },
       },
       StudentRegisterInput: {
@@ -2340,6 +2351,7 @@ export const openApiDocument = {
           defaultDisplayMode: ref('DisplayMode'),
           questionsPerPage: { type: 'integer' },
           totalsPoints: { type: 'number' },
+          questionsCount: { type: 'integer' },
           serverTime: { type: 'string', format: 'date-time', description: 'ใช้คำนวณเวลาที่เหลือ' },
           questions: {
             type: 'array',

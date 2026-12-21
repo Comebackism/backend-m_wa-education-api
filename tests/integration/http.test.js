@@ -338,13 +338,21 @@ describe('เส้นทางหลักของนักเรียนผ�
     assert.equal(exams.status, 200);
     assert.equal(exams.data.exams.length, 1);
 
-    const detail = await server.client.get(`/api/my/exams/${exam.id}`, { token });
-    assert.equal(detail.status, 200);
-    assert.equal('explanation' in detail.data.exam.questions[0], false);
+    // ก่อนเริ่มทำ: ยังไม่ส่งโจทย์ (anti-leak ก่อนเริ่มสอบ) แต่บอก questionsCount
+    const beforeDetail = await server.client.get(`/api/my/exams/${exam.id}`, { token });
+    assert.equal(beforeDetail.status, 200);
+    assert.equal(beforeDetail.data.exam.questionsCount, 2);
+    assert.equal(beforeDetail.data.exam.questions.length, 0);
 
     const started = await server.client.post(`/api/my/exams/${exam.id}/submissions`, {}, { token });
     assert.equal(started.status, 201);
     const submissionId = started.data.submission.id;
+
+    // หลังเริ่มทำแล้ว: เห็นโจทย์โดยไม่มีเฉลย/คำอธิบาย
+    const detail = await server.client.get(`/api/my/exams/${exam.id}`, { token });
+    assert.equal(detail.status, 200);
+    assert.equal(detail.data.exam.questions.length, 2);
+    assert.equal('explanation' in detail.data.exam.questions[0], false);
 
     const saved = await server.client.put(
       `/api/my/submissions/${submissionId}/answers`,

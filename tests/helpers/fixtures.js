@@ -22,6 +22,7 @@ export async function createUser({
   fullName = 'ผู้ใช้ทดสอบ',
   studentCode = null,
   isActive = true,
+  createdById = null,
 } = {}) {
   return prisma.user.create({
     data: {
@@ -31,6 +32,7 @@ export async function createUser({
       role,
       studentCode,
       isActive,
+      createdById,
     },
   });
 }

@@ -92,11 +92,10 @@ router.post(
   '/submissions/:submissionId/submit',
   validate({ params: idParams('submissionId'), body: z.object({ displayMode: displayMode.optional() }) }),
   async (req, res) => {
-    const submission = await submissionService.submitSubmission(
-      req.params.submissionId,
-      req.user.id,
-      req.body,
-    );
+    const submission = await submissionService.submitSubmission(req.params.submissionId, req.user.id, {
+      ...req.body,
+      clientIp: getClientIp(req),
+    });
     res.json({ submission });
   },
 );

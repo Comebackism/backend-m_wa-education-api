@@ -654,15 +654,7 @@ export async function getStudentExamDetail(examId, studentId, { clientIp } = {})
     examId,
     studentId,
     {
-      questions: {
-        orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
-        include: {
-          choices: {
-            orderBy: { order: 'asc' },
-            select: { id: true, label: true, text: true, order: true },
-          },
-        },
-      },
+      _count: { select: { questions: true } },
     },
     { clientIp },
   );
@@ -671,6 +663,26 @@ export async function getStudentExamDetail(examId, studentId, { clientIp } = {})
     where: { examId_studentId: { examId, studentId } },
     include: { answers: { select: { questionId: true, choiceId: true, textAnswer: true } } },
   });
+
+  const now = new Date();
+  const canViewQuestions = Boolean(
+    submission &&
+    submission.status === 'IN_PROGRESS' &&
+    (!submission.expiresAt || now <= submission.expiresAt),
+  );
+
+  const questions = canViewQuestions
+    ? await prisma.question.findMany({
+        where: { examId },
+        orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+        include: {
+          choices: {
+            orderBy: { order: 'asc' },
+            select: { id: true, label: true, text: true, order: true },
+          },
+        },
+      })
+    : [];
 
   const answered = new Map((submission?.answers ?? []).map((answer) => [answer.questionId, answer]));
   const mySubmission = submission
@@ -689,8 +701,9 @@ export async function getStudentExamDetail(examId, studentId, { clientIp } = {})
     defaultDisplayMode: exam.defaultDisplayMode,
     questionsPerPage: exam.questionsPerPage,
     totalsPoints: Number(exam.totalsPoints),
-    serverTime: new Date(),
-    questions: exam.questions.map((question) => ({
+    questionsCount: exam._count.questions,
+    serverTime: now,
+    questions: questions.map((question) => ({
       id: question.id,
       type: question.type,
       prompt: question.prompt,

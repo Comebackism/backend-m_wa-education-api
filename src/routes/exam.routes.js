@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
 import { authenticate, teacherOnly } from '../middleware/auth.js';
+import { importLimiter } from '../middleware/rateLimit.js';
 import { uploadSingleFile } from '../middleware/upload.js';
 import { ApiError } from '../lib/errors.js';
 import { formatIp, getClientIp, normalizeIp, validateIpRules } from '../lib/ipAllowlist.js';
@@ -189,7 +190,12 @@ router.put(
   '/:examId/questions/order',
   validate({
     params: idParams('examId'),
-    body: z.object({ items: z.array(z.object({ id: uuid, order: z.number().int().min(0) })).min(1) }),
+    body: z.object({
+      items: z
+        .array(z.object({ id: uuid, order: z.number().int().min(0).max(10000) }))
+        .min(1)
+        .max(500),
+    }),
   }),
   async (req, res) => {
     const questions = await examService.reorderQuestions(req.user, req.params.examId, req.body.items);
@@ -201,6 +207,7 @@ router.put(
 // ?dryRun=true → ตรวจไฟล์และพรีวิวโดยไม่บันทึก
 router.post(
   '/:examId/questions/import',
+  importLimiter,
   validate({ params: idParams('examId'), query: z.object({ dryRun: booleanQuery }) }),
   uploadSingleFile('file'),
   async (req, res) => {

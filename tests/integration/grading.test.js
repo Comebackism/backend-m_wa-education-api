@@ -85,6 +85,17 @@ describe('listExamSubmissions', () => {
     const { exam } = await setupSubmitted();
     await expectApiError(gradingService.listExamSubmissions(await createTeacher(), exam.id), 403);
   });
+
+  it('classroomId ของครูคนอื่น → 403 (IDOR guard)', async () => {
+    const { teacher, exam } = await setupSubmitted();
+    const otherTeacher = await createTeacher();
+    const otherRoom = await createClassroom(otherTeacher);
+    await expectApiError(
+      gradingService.listExamSubmissions(teacher, exam.id, { classroomId: otherRoom.id }),
+      403,
+      /ไม่ใช่ของคุณ/,
+    );
+  });
 });
 
 describe('getSubmissionDetail', () => {
@@ -426,6 +437,19 @@ describe('getExamStats', () => {
     assert.equal(unanswered.correctRate, null);
     assert.equal(unanswered.averageAwardedPoints, null);
   });
+
+  it('getExamStats: classroomId ของครูคนอื่น → 403 และ q ที่มี % / _ ถูก escape ใน ILIKE', async () => {
+    const { teacher, exam } = await setupSubmitted();
+    const otherRoom = await createClassroom(await createTeacher());
+    await expectApiError(
+      gradingService.getExamStats(teacher, exam.id, { classroomId: otherRoom.id }),
+      403,
+      /ไม่ใช่ของคุณ/,
+    );
+
+    const wildcardStats = await gradingService.getExamStats(teacher, exam.id, { q: '100%_test' });
+    assert.equal(wildcardStats.summary.submissions, 0);
+  });
 });
 
 describe('exportExamResultsCsv', () => {
@@ -458,6 +482,16 @@ describe('exportExamResultsCsv', () => {
     const result = await gradingService.exportExamResultsCsv(teacher, exam.id);
     assert.equal(result.count, 2);
     assert.ok(result.content.includes('กำลังทำ'));
+  });
+
+  it('classroomId ของครูคนอื่น → 403 (IDOR guard)', async () => {
+    const { teacher, exam } = await setupSubmitted();
+    const otherRoom = await createClassroom(await createTeacher());
+    await expectApiError(
+      gradingService.exportExamResultsCsv(teacher, exam.id, { classroomId: otherRoom.id }),
+      403,
+      /ไม่ใช่ของคุณ/,
+    );
   });
 });
 

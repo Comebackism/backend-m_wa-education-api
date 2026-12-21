@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
 import { authenticate, teacherOnly } from '../middleware/auth.js';
-import { idParams, optionalQueryString, uuid, withPagination } from '../validators/common.js';
+import { heavyActionLimiter } from '../middleware/rateLimit.js';
+import { idParams, optionalQueryString, passwordSchema, uuid, withPagination } from '../validators/common.js';
 import * as classroomService from '../services/classroom.service.js';
 
 const router = Router();
@@ -14,7 +15,7 @@ const createStudentBody = z
     email: z.email().max(255),
     fullName: z.string().trim().min(1, 'ต้องระบุชื่อ-นามสกุล').max(200),
     studentCode: z.string().trim().min(1).max(50).optional(),
-    password: z.string().min(8, 'รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร').max(72).optional(),
+    password: passwordSchema.optional(),
     classroomId: uuid.optional(),
   })
   .strict();
@@ -47,7 +48,7 @@ router.get('/', validate({ query: withPagination({ q: optionalQueryString }) }),
 });
 
 // ปุ่ม "+" เพิ่มนักเรียน (แนบ classroomId เพื่อเข้าห้องทันที)
-router.post('/', validate({ body: createStudentBody }), async (req, res) => {
+router.post('/', heavyActionLimiter, validate({ body: createStudentBody }), async (req, res) => {
   const result = await classroomService.createStudent(req.user, req.body);
   res.status(201).json(result);
 });
@@ -68,9 +69,10 @@ router.delete('/:studentId', validate({ params: idParams('studentId') }), async 
 
 router.post(
   '/:studentId/reset-password',
+  heavyActionLimiter,
   validate({
     params: idParams('studentId'),
-    body: z.object({ password: z.string().min(8).max(72).optional() }),
+    body: z.object({ password: passwordSchema.optional() }),
   }),
   async (req, res) => {
     const result = await classroomService.resetStudentPassword(

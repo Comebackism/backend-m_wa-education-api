@@ -365,6 +365,23 @@ describe('submitSubmission', () => {
     const stored = await prisma.submission.findUnique({ where: { id: submission.id } });
     assert.equal(stored.displayMode, 'PAGINATED');
   });
+
+  it('ข้อสอบตั้ง allowedIpRanges → ส่งจาก IP ที่ไม่อนุญาตได้ 403 และจาก IP ที่อนุญาตได้ 200', async () => {
+    const { student, exam } = await setup();
+    const submission = await submissionService.startSubmission(exam.id, student.id);
+    await prisma.exam.update({ where: { id: exam.id }, data: { allowedIpRanges: ['203.0.113.0/24'] } });
+
+    await expectApiError(
+      submissionService.submitSubmission(submission.id, student.id, { clientIp: '198.51.100.10' }),
+      403,
+      /จำกัด IP/,
+    );
+
+    const submitted = await submissionService.submitSubmission(submission.id, student.id, {
+      clientIp: '203.0.113.55',
+    });
+    assert.equal(submitted.status, 'SUBMITTED');
+  });
 });
 
 describe('getStudentSubmission', () => {

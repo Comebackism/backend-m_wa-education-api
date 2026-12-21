@@ -7,7 +7,7 @@ import { disconnectDatabase, resetDatabase } from '../helpers/db.js';
 import { createStudent, createTeacher } from '../helpers/fixtures.js';
 import { createApp } from '../../src/app.js';
 import { signAccessToken, signRefreshToken } from '../../src/lib/jwt.js';
-import { emitToUser, emitToUsers } from '../../src/realtime/emit.js';
+import { disconnectUserSockets, emitToUser, emitToUsers } from '../../src/realtime/emit.js';
 import { closeRealtime, getIO, initRealtime, isRealtimeReady } from '../../src/realtime/index.js';
 
 /**
@@ -185,6 +185,17 @@ describe('emitToUser / emitToUsers', () => {
     await once(socket, 'connected');
 
     assert.equal(emitToUsers([teacher.id, teacher.id, 'no-such-user'], 'result:released', {}), 1);
+    socket.close();
+  });
+
+  it('disconnectUserSockets ตัด socket ของผู้ใช้ทันที', async () => {
+    const teacher = await createTeacher();
+    const socket = connect({ token: signAccessToken(teacher) });
+    await once(socket, 'connected');
+
+    const disconnected = once(socket, 'disconnect');
+    assert.equal(disconnectUserSockets(teacher.id), 1);
+    await disconnected;
     socket.close();
   });
 });

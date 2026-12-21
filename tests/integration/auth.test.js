@@ -51,6 +51,42 @@ describe('registerTeacher', () => {
       /ถูกใช้งานแล้ว/,
     );
   });
+
+  it('assertTeacherRegistrationAllowed บังคับ inviteCode ใน production หรือเมื่อกำหนด expectedCode', () => {
+    // ใน production ที่ไม่ได้ตั้ง TEACHER_INVITE_CODE → ปิดการสมัครครูแบบสาธารณะ (403)
+    assert.throws(
+      () =>
+        authService.assertTeacherRegistrationAllowed(undefined, {
+          expectedCode: undefined,
+          production: true,
+        }),
+      (err) => err.statusCode === 403 && /ปิดการสมัครครู/.test(err.message),
+    );
+
+    // เมื่อตั้ง expectedCode → ต้องส่ง inviteCode ที่ตรงกันเท่านั้น
+    assert.throws(
+      () =>
+        authService.assertTeacherRegistrationAllowed(undefined, {
+          expectedCode: 'INVITE-123',
+          production: true,
+        }),
+      (err) => err.statusCode === 403 && /รหัสเชิญ/.test(err.message),
+    );
+    assert.throws(
+      () =>
+        authService.assertTeacherRegistrationAllowed('WRONG', {
+          expectedCode: 'INVITE-123',
+          production: false,
+        }),
+      (err) => err.statusCode === 403,
+    );
+    assert.doesNotThrow(() =>
+      authService.assertTeacherRegistrationAllowed('INVITE-123', {
+        expectedCode: 'INVITE-123',
+        production: true,
+      }),
+    );
+  });
 });
 
 describe('registerStudent', () => {
@@ -208,6 +244,21 @@ describe('refresh', () => {
 
     await expectApiError(authService.refresh(ghost, agent), 401, /ไม่พบผู้ใช้/);
   });
+
+  it('replay attack → เพิ่ม tokenVersion เพื่อตัด active access sessions ทันที', async () => {
+    const teacher = await createTeacher();
+    const first = await authService.login(
+      { email: teacher.email, password: DEFAULT_PASSWORD, role: 'TEACHER' },
+      agent,
+    );
+    await authService.refresh(first.tokens.refreshToken, agent);
+
+    // ใช้ token เก่าซ้ำ (replay)
+    await expectApiError(authService.refresh(first.tokens.refreshToken, agent), 401, /เพิกถอน|หมดอายุ/);
+
+    const updated = await prisma.user.findUnique({ where: { id: teacher.id } });
+    assert.equal(updated.tokenVersion, 1);
+  });
 });
 
 describe('changePassword', () => {
@@ -238,6 +289,8 @@ describe('changePassword', () => {
 
     const all = await prisma.refreshToken.count({ where: { userId: teacher.id } });
     assert.ok(all >= 2);
+    assert.equal(user.tokenVersion, 1);
+    assert.equal(verifyAccessToken(tokens.accessToken).tokenVersion, 1);
   });
 });
 

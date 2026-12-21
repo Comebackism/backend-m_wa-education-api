@@ -17,7 +17,7 @@ export function isValidCorsOriginEntry(entry) {
   if (entry === '*') return true;
   try {
     const url = new URL(entry);
-    return (url.protocol === 'http:' || url.protocol === 'https:') && Boolean(url.hostname);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === entry;
   } catch {
     return false;
   }
@@ -62,11 +62,14 @@ const envSchema = z
       .refine((value) => value === undefined || isValidTrustProxy(value), {
         message: 'TRUST_PROXY ต้องเป็น true / false / จำนวน hop (0-10) / "loopback" หรือรายการ IP-CIDR คั่นด้วย ,',
       }),
-    /// ไว้ใจ header CF-Connecting-IP ของ Cloudflare หรือไม่ (production ปิดเป็นค่าเริ่มต้นจนกว่าจะตั้ง TRUST_CLOUDFLARE=true หรือตั้ง TRUST_PROXY ชัดเจน)
+    /// ไว้ใจ header CF-Connecting-IP ของ Cloudflare หรือไม่ (ปิดเป็นค่าเริ่มต้นจนกว่าจะตั้ง TRUST_CLOUDFLARE=true)
     TRUST_CLOUDFLARE: z.enum(['true', 'false']).optional(),
+    /// รหัสเชิญสำหรับสมัครครูแบบสาธารณะ (จำเป็นใน production)
+    TEACHER_INVITE_CODE: z.string().trim().min(1).optional(),
     /// เปิด Swagger UI — ไม่ใส่ = เปิดใน dev/test, ปิดใน production
     DOCS_ENABLED: z.enum(['true', 'false']).optional(),
     /// เพดาน rate limit ตอน dev/test (production ตรึงค่าจริงไว้ใน middleware/rateLimit.js)
+    GLOBAL_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(600),
     LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
     REGISTER_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
     CHANGE_PASSWORD_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
@@ -80,6 +83,37 @@ const envSchema = z
         path: ['JWT_REFRESH_SECRET'],
         message: 'JWT_REFRESH_SECRET must differ from JWT_ACCESS_SECRET',
       });
+    }
+
+    if (data.NODE_ENV === 'production') {
+      if (data.JWT_ACCESS_SECRET.length < 32 || /change-me/i.test(data.JWT_ACCESS_SECRET)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['JWT_ACCESS_SECRET'],
+          message: 'ใน production ค่า JWT_ACCESS_SECRET ต้องยาวอย่างน้อย 32 ตัวอักษร และห้ามใช้ค่าตัวอย่าง change-me',
+        });
+      }
+      if (data.JWT_REFRESH_SECRET.length < 32 || /change-me/i.test(data.JWT_REFRESH_SECRET)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['JWT_REFRESH_SECRET'],
+          message: 'ใน production ค่า JWT_REFRESH_SECRET ต้องยาวอย่างน้อย 32 ตัวอักษร และห้ามใช้ค่าตัวอย่าง change-me',
+        });
+      }
+      if (data.BCRYPT_ROUNDS < 10) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['BCRYPT_ROUNDS'],
+          message: 'ใน production ค่า BCRYPT_ROUNDS ต้องไม่น้อยกว่า 10',
+        });
+      }
+      if (data.CORS_ORIGIN.split(',').some((o) => o.trim() === '*')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['CORS_ORIGIN'],
+          message: 'ใน production ห้ามตั้ง CORS_ORIGIN เป็น "*"',
+        });
+      }
     }
   });
 
@@ -113,15 +147,9 @@ export const trustProxy = resolveTrustProxy(env.TRUST_PROXY, { isProduction });
 export const trustProxyEnabled = isTrustProxyEnabled(trustProxy);
 
 /**
- * ไว้ใจ header `CF-Connecting-IP` ของ Cloudflare หรือไม่
- * - ตั้ง `TRUST_CLOUDFLARE=true/false` → ยึดตามค่านั้นตรง ๆ
- * - ไม่ตั้ง → ไว้ใจเฉพาะเมื่อตั้ง `TRUST_PROXY` ชัดเจนและเปิดใช้งานอยู่
- *   (ไม่เปิดอัตโนมัติใน production เพื่อกัน client ปลอม `CF-Connecting-IP` เมื่อไม่ผ่าน Cloudflare)
+ * ไว้ใจ header `CF-Connecting-IP` ของ Cloudflare หรือไม่ (fail-closed: ต้องตั้ง TRUST_CLOUDFLARE=true เท่านั้น)
  */
-const hasExplicitTrustProxy = typeof env.TRUST_PROXY === 'string' && env.TRUST_PROXY.trim() !== '';
-export const trustCloudflare = env.TRUST_CLOUDFLARE
-  ? env.TRUST_CLOUDFLARE === 'true'
-  : hasExplicitTrustProxy && trustProxyEnabled;
+export const trustCloudflare = env.TRUST_CLOUDFLARE === 'true';
 
 /** เปิดเอกสาร Swagger UI หรือไม่ (ค่าเริ่มต้น: เปิดทุกโหมดยกเว้น production) */
 export const docsEnabled = env.DOCS_ENABLED ? env.DOCS_ENABLED === 'true' : !isProduction;

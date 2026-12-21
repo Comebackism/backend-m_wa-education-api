@@ -364,7 +364,10 @@ cp .env.example .env
 | `BCRYPT_ROUNDS` | `10` | | ค่า cost ของ bcrypt (4–15) |
 | `CORS_ORIGIN` | `http://localhost:5173` | | allow-list ของ origin (คั่นหลายค่าด้วย `,`) ใช้ทั้ง REST และ Socket.IO |
 | `TRUST_PROXY` | (ไม่ตั้งค่า) | | ตั้งเมื่อรันหลัง reverse proxy / Cloudflare Tunnel — ไม่ตั้งค่า = production ใช้ 1 hop, โหมดอื่นปิด · รับ `true`/`false`, จำนวน hop `0`–`10`, `loopback` หรือรายการ IP/CIDR (ดู [เชื่อมผ่าน Cloudflare Tunnel](#-เชื่อมผ่าน-cloudflare-tunnel)) |
+| `TRUST_CLOUDFLARE` | (ไม่ตั้งค่า) | | `true` = ไว้ใจ header `CF-Connecting-IP` ของ Cloudflare (เปิดเฉพาะเมื่อทราฟฟิกผ่าน Cloudflare จริงเท่านั้น) |
+| `TEACHER_INVITE_CODE` | (ไม่ตั้งค่า) | | รหัสเชิญสำหรับ `POST /api/auth/teacher/register` (จำเป็นใน `production` — ถ้าไม่ตั้งจะปิดการสมัครครูแบบสาธารณะ) |
 | `DOCS_ENABLED` | (ไม่ตั้งค่า) | | เปิด/ปิด Swagger UI — ไม่ตั้งค่า = เปิดใน dev/test, ปิดใน production (ถ้าใส่ใน `.env` ต้องเป็น `true`/`false` เท่านั้น ค่าว่างจะทำให้ config ไม่ผ่าน) |
+| `GLOBAL_RATE_LIMIT_MAX` | `600` | | เพดาน global API ต่อ 15 นาที/ต่อ IP **เฉพาะ dev/test** (production ตรึง 600 ไว้ในโค้ด) |
 | `LOGIN_RATE_LIMIT_MAX` | `10` | | เพดานล็อกอินต่อ 15 นาที/ต่อ IP **เฉพาะ dev/test** (production ตรึง 10 ไว้ในโค้ด) |
 | `REGISTER_RATE_LIMIT_MAX` | `20` | | เพดานสมัครสมาชิกต่อ 1 ชั่วโมง/ต่อ IP **เฉพาะ dev/test** (production ตรึง 20) |
 | `CHANGE_PASSWORD_RATE_LIMIT_MAX` | `10` | | เพดานเปลี่ยนรหัสผ่านต่อ 15 นาที **เฉพาะ dev/test** (production ตรึง 10) |
@@ -463,7 +466,7 @@ curl http://localhost:4000/health
 | บทบาท | อีเมล | รหัสผ่าน | หมายเหตุ |
 | :--- | :--- | :--- | :--- |
 | ครู | `teacher@demo.local` | `Teacher123!` | "ครูสมชาย ใจดี" |
-| ผู้ดูแล | `foqw007100@gmail.com` | `wa1234` | เข้าได้ทั้งฝั่งนักเรียนและครู (`ADMIN`) |
+| ผู้ดูแล | `admin@demo.local` | `Admin123!` | เข้าได้ทั้งฝั่งนักเรียนและครู (`ADMIN`; เปลี่ยนได้ด้วย `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`) |
 | นักเรียน | `student1@demo.local` | `Student123!` | `S001` — **มีผลสอบที่ปล่อยแล้ว** (7/10 → เกรด B) |
 | นักเรียน | `student2@demo.local` | `Student123!` | `S002` |
 | นักเรียน | `student3@demo.local` | `Student123!` | `S003` |
@@ -707,9 +710,12 @@ curl -X POST http://localhost:4000/api/auth/logout -H "Content-Type: application
 
 | ปลายทาง | ขอบเขต | เพดาน |
 | :--- | :--- | :--- |
+| `/api/*` (Global) | ต่อ IP | **600 ครั้ง / 15 นาที** |
 | `POST /api/auth/login` | ต่อ IP | **10 ครั้ง / 15 นาที** |
 | `POST /api/auth/teacher/register` และ `/student/register` | ต่อ IP | **20 ครั้ง / ชั่วโมง** |
-| `PATCH /api/auth/password` | ต่อ IP | **10 ครั้ง / 15 นาที** |
+| `PATCH /api/auth/password` | ต่อ user / IP | **10 ครั้ง / 15 นาที** |
+| Import ไฟล์นักเรียน/ข้อคำถาม | ต่อ user / IP | **10 ครั้ง / 15 นาที** |
+| Heavy actions (สร้าง/รีเซ็ตรหัสผ่าน/export CSV) | ต่อ user / IP | **30 ครั้ง / 15 นาที** |
 
 > เกินเพดานจะได้ `429` พร้อมข้อความไทย ("พยายามเข้าสู่ระบบหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง")
 
@@ -1039,12 +1045,13 @@ npm run format:check  # ตรวจว่ารูปแบบตรงตา�
 
 ### ฝั่ง backend
 
-1. **ตั้ง `TRUST_PROXY`** ใน `.env` (จำเป็น — ไม่งั้นจะเห็นทุกคนเป็น `127.0.0.1`)
+1. **ตั้ง `TRUST_PROXY` และ `TRUST_CLOUDFLARE`** ใน `.env` (จำเป็น — ไม่งั้นจะเห็นทุกคนเป็น `127.0.0.1`)
    ```env
-   TRUST_PROXY=true
+   TRUST_PROXY=loopback
+   TRUST_CLOUDFLARE=true
    ```
-   > ไม่ตั้งค่า = production ใช้ 1 hop, โหมดอื่นปิด · รับ `true`/`false`, จำนวน hop `0`–`10`,
-   > `loopback` หรือรายการ IP/CIDR — ค่าที่ผิดจะถูกปฏิเสธตอนบูต (zod)
+   > ไม่ตั้งค่า `TRUST_PROXY` = production ใช้ 1 hop, โหมดอื่นปิด · รับ `loopback`, จำนวน hop `0`–`10`,
+   > รายการ IP/CIDR หรือ `true`/`false` — ค่าที่ผิดจะถูกปฏิเสธตอนบูต (zod) และ `TRUST_CLOUDFLARE=true` ใช้เฉพาะเมื่อทราฟฟิกผ่าน Cloudflare เท่านั้น
 
 2. **เพิ่ม origin ของ frontend** ใน `CORS_ORIGIN` (คั่นด้วย `,`) แล้วรีสตาร์ต
    ```env
@@ -1101,7 +1108,7 @@ VITE_API_BASE_URL=https://<tunnel-host>/api
 - **CORS** เป็น allow-list จาก `CORS_ORIGIN` (ใช้ทั้ง REST และ Socket.IO)
 - **Rate limit** ที่ login/register/change-password กัน brute-force (production ตรึงค่าจริงไว้ในโค้ด — โหมด dev/test ปรับเพดานหรือปิดได้ด้วย `LOGIN_RATE_LIMIT_MAX` / `REGISTER_RATE_LIMIT_MAX` / `CHANGE_PASSWORD_RATE_LIMIT_MAX` / `RATE_LIMIT_DISABLED`)
 - **Ownership check** ทุก endpoint ของครู/นักเรียน — ไม่มีทางเข้าถึงข้อมูลข้ามคน
-- **trust proxy** ตั้งจาก `TRUST_PROXY` (ไม่ตั้งค่า = production ใช้ 1 hop, โหมดอื่นปิด) และเมื่อเปิดไว้จะอ่าน IP จริงจาก `CF-Connecting-IP` ของ Cloudflare — ใช้ทั้ง IP restriction และ rate limit; ใน production จะ **ปิด Swagger UI ให้อัตโนมัติ**
+- **trust proxy** ตั้งจาก `TRUST_PROXY` (ไม่ตั้งค่า = production ใช้ 1 hop, โหมดอื่นปิด) และอ่าน `CF-Connecting-IP` ของ Cloudflare เฉพาะเมื่อตั้ง `TRUST_CLOUDFLARE=true` เท่านั้น; ใน production จะ **ปิด Swagger UI ให้อัตโนมัติ** และบังคับ secret >= 32 ตัวอักษร, `BCRYPT_ROUNDS >= 10`, ห้าม `CORS_ORIGIN=*` รวมถึงปิดการสมัครครูแบบสาธารณะหากไม่ตั้ง `TEACHER_INVITE_CODE` และห้ามรัน `prisma/seed.js` โดยไม่ตั้ง `ALLOW_SEED_IN_PRODUCTION=true`
 
 > ⚠️ ก่อน deploy จริง: เปลี่ยน `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` เป็นค่าสุ่มยาว
 > (`openssl rand -base64 48`), ตั้ง `NODE_ENV=production`, และอย่าเปิด `DOCS_ENABLED=true` บนอินเทอร์เน็ต

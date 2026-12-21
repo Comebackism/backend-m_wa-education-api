@@ -118,7 +118,20 @@ describe('ตัวตรวจรูปแบบ JWT expiresIn และ CORS_O
     ]) {
       assert.equal(isValidCorsOrigin(valid), true, valid);
     }
-    for (const invalid of ['', '   ', ',,,', 'not-a-url', 'ftp://example.com', 'javascript:alert(1)', null]) {
+    for (const invalid of [
+      '',
+      '   ',
+      ',,,',
+      'not-a-url',
+      'ftp://example.com',
+      'javascript:alert(1)',
+      'http://localhost:5173/',
+      'http://localhost:5173/path',
+      'http://localhost:5173?q=1',
+      'http://localhost:5173#hash',
+      'http://user:pass@localhost:5173',
+      null,
+    ]) {
       assert.equal(isValidCorsOrigin(invalid), false, String(invalid));
     }
   });
@@ -165,12 +178,55 @@ describe('env validation ตอนบูต (subprocess)', () => {
     });
   });
 
-  it('production + TRUST_CLOUDFLARE=true → เปิด trustCloudflare', async () => {
+  it('production + TRUST_CLOUDFLARE=true → เปิด trustCloudflare และ TRUST_PROXY=true อย่างเดียวไม่เปิด trustCloudflare', async () => {
     const res = await runEnvSubprocess(
       { NODE_ENV: 'production', TRUST_CLOUDFLARE: 'true' },
       "import * as e from './src/config/env.js'; console.log(JSON.stringify({ trustCloudflare: e.trustCloudflare }));",
     );
     assert.equal(res.code, 0, res.stderr);
     assert.deepEqual(JSON.parse(res.stdout.trim()), { trustCloudflare: true });
+
+    const proxyOnly = await runEnvSubprocess(
+      { NODE_ENV: 'production', TRUST_PROXY: 'true' },
+      "import * as e from './src/config/env.js'; console.log(JSON.stringify({ trustProxy: e.trustProxy, trustCloudflare: e.trustCloudflare }));",
+    );
+    assert.equal(proxyOnly.code, 0, proxyOnly.stderr);
+    assert.deepEqual(JSON.parse(proxyOnly.stdout.trim()), { trustProxy: true, trustCloudflare: false });
+  });
+
+  it('production ปฏิเสธ secret อ่อน/สั้น, BCRYPT_ROUNDS < 10 และ CORS_ORIGIN=*', async () => {
+    const shortAccess = await runEnvSubprocess({
+      NODE_ENV: 'production',
+      JWT_ACCESS_SECRET: 'short-secret-16ch',
+    });
+    assert.equal(shortAccess.code, 1);
+    assert.match(shortAccess.stderr, /JWT_ACCESS_SECRET/);
+
+    const defaultRefresh = await runEnvSubprocess({
+      NODE_ENV: 'production',
+      JWT_REFRESH_SECRET: 'change-me-please-0123456789abcdef',
+    });
+    assert.equal(defaultRefresh.code, 1);
+    assert.match(defaultRefresh.stderr, /JWT_REFRESH_SECRET/);
+
+    const lowRounds = await runEnvSubprocess({
+      NODE_ENV: 'production',
+      BCRYPT_ROUNDS: '4',
+    });
+    assert.equal(lowRounds.code, 1);
+    assert.match(lowRounds.stderr, /BCRYPT_ROUNDS/);
+
+    const wildcardCors = await runEnvSubprocess({
+      NODE_ENV: 'production',
+      CORS_ORIGIN: 'https://app.example.com,*',
+    });
+    assert.equal(wildcardCors.code, 1);
+    assert.match(wildcardCors.stderr, /CORS_ORIGIN/);
+
+    const blankInvite = await runEnvSubprocess({
+      TEACHER_INVITE_CODE: '   ',
+    });
+    assert.equal(blankInvite.code, 1);
+    assert.match(blankInvite.stderr, /TEACHER_INVITE_CODE/);
   });
 });

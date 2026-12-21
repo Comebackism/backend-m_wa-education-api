@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../lib/errors.js';
 import { getExamForStudent, getOwnStudentSubmission } from '../lib/access.js';
+import { isIpAllowed } from '../lib/ipAllowlist.js';
 import { autoGradeAnswer, recalculateSubmission } from '../lib/grading.js';
 import { serializeStudentSubmission } from '../lib/serialize.js';
 import { emitToUser } from '../realtime/emit.js';
@@ -179,7 +180,7 @@ export async function saveAnswers(submissionId, studentId, answers, { clientIp }
  * ส่งข้อสอบ → ปรนัยตรวจอัตโนมัติ, อัตนัยรอครูตรวจ
  * สถานะ: SUBMITTED ("ส่งแล้ว รอตรวจ") หรือ GRADED ถ้าตรวจครบแล้วทุกข้อ
  */
-export async function submitSubmission(submissionId, studentId, { displayMode } = {}) {
+export async function submitSubmission(submissionId, studentId, { displayMode, clientIp } = {}) {
   const submission = await getOwnStudentSubmission(studentId, submissionId);
   if (submission.status !== 'IN_PROGRESS') throw ApiError.conflict('ข้อสอบชุดนี้ถูกส่งไปแล้ว');
 
@@ -197,6 +198,9 @@ export async function submitSubmission(submissionId, studentId, { displayMode } 
   if (exam.status !== 'PUBLISHED') throw ApiError.forbidden('ข้อสอบนี้ยังไม่เปิดให้ทำ');
   if (exam.assignments.length === 0) {
     throw ApiError.forbidden('คุณไม่ได้อยู่ในห้องเรียนที่ได้รับมอบหมายข้อสอบนี้');
+  }
+  if (!isIpAllowed(clientIp, exam.allowedIpRanges)) {
+    throw ApiError.forbidden('เครื่องนี้ไม่ได้รับอนุญาตให้ทำข้อสอบชุดนี้ (จำกัด IP) กรุณาเชื่อมต่อผ่านเครือข่ายที่กำหนด');
   }
 
   const result = await prisma.$transaction(async (tx) => {
