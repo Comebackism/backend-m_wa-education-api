@@ -215,6 +215,88 @@ describe('REST → Socket.IO end-to-end flow', () => {
       const r2Payload = await s2Released;
       assert.equal(r2Payload.examId, exam.id);
       assert.ok(r2Payload.serverTime);
+
+      // 6) replaceCutoffs changes grade of released submission -> student1 receives result:released
+      const s1CutoffReleased = waitForEvent(s1Conn.socket, RealtimeEvent.RESULT_RELEASED);
+      const cutoffsRes = await client.put(
+        `/api/exams/${exam.id}/cutoffs`,
+        {
+          cutoffs: [
+            { grade: 'S', minPercent: 90 },
+            { grade: 'F', minPercent: 0 },
+          ],
+        },
+        { token: tConn.token },
+      );
+      assert.equal(cutoffsRes.status, 200);
+      const cutoffEvent = await s1CutoffReleased;
+      assert.equal(cutoffEvent.examId, exam.id);
+      assert.equal(cutoffEvent.submissionId, sub1Id);
+
+      // 7) closeExam & finalize-expired emit submission:submitted for IN_PROGRESS submissions
+      const student3 = await createStudent();
+      await enroll(student3, classroom);
+      const s3Conn = await loginAndConnect(student3, 'STUDENT');
+      try {
+        const start3 = await client.post(`/api/my/exams/${exam.id}/submissions`, {}, { token: s3Conn.token });
+        assert.equal(start3.status, 201);
+        const sub3Id = start3.data.submission.id;
+
+        await prisma.submission.update({
+          where: { id: sub3Id },
+          data: { expiresAt: new Date(Date.now() - 60_000) },
+        });
+
+        const expiredSubmitted = waitForEvent(tConn.socket, RealtimeEvent.SUBMISSION_SUBMITTED);
+        const finRes = await client.post(
+          `/api/grading/exams/${exam.id}/finalize-expired`,
+          {},
+          {
+            token: tConn.token,
+          },
+        );
+        assert.equal(finRes.status, 200);
+        assert.equal(finRes.data.finalized, 1);
+        const finPayload = await expiredSubmitted;
+        assert.deepEqual(
+          {
+            examId: finPayload.examId,
+            submissionId: finPayload.submissionId,
+            studentId: finPayload.studentId,
+          },
+          { examId: exam.id, submissionId: sub3Id, studentId: student3.id },
+        );
+
+        const student4 = await createStudent();
+        await enroll(student4, classroom);
+        const s4Conn = await loginAndConnect(student4, 'STUDENT');
+        try {
+          const start4 = await client.post(
+            `/api/my/exams/${exam.id}/submissions`,
+            {},
+            { token: s4Conn.token },
+          );
+          assert.equal(start4.status, 201);
+          const sub4Id = start4.data.submission.id;
+
+          const closeSubmitted = waitForEvent(tConn.socket, RealtimeEvent.SUBMISSION_SUBMITTED);
+          const closeRes = await client.post(`/api/exams/${exam.id}/close`, {}, { token: tConn.token });
+          assert.equal(closeRes.status, 200);
+          const closePayload = await closeSubmitted;
+          assert.deepEqual(
+            {
+              examId: closePayload.examId,
+              submissionId: closePayload.submissionId,
+              studentId: closePayload.studentId,
+            },
+            { examId: exam.id, submissionId: sub4Id, studentId: student4.id },
+          );
+        } finally {
+          s4Conn.socket.close();
+        }
+      } finally {
+        s3Conn.socket.close();
+      }
     } finally {
       tConn.socket.close();
       s1Conn.socket.close();

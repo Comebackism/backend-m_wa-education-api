@@ -139,7 +139,7 @@ export const isProduction = env.NODE_ENV === 'production';
 /**
  * ค่าที่ใช้ตั้ง `app.set('trust proxy', ...)`
  * ไม่ตั้งค่า → production ใช้ 1 hop (เหมือนเดิม), โหมดอื่นปิดไว้ก่อน
- * เปิด tunnel/reverse proxy ในเครื่อง dev → ตั้ง `TRUST_PROXY=true` ใน `.env`
+ * เปิด tunnel/reverse proxy ในเครื่อง dev → ตั้ง `TRUST_PROXY=loopback` และ `TRUST_CLOUDFLARE=true` ใน `.env`
  */
 export const trustProxy = resolveTrustProxy(env.TRUST_PROXY, { isProduction });
 

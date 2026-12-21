@@ -328,6 +328,18 @@ describe('exam routes', () => {
 
     const get = await server.client.get(`/api/exams/${examId}/cutoffs`, { token });
     assert.equal(get.data.cutoffs.length, 2);
+
+    const badDecimalCutoff = await server.client.put(
+      `/api/exams/${examId}/cutoffs`,
+      {
+        cutoffs: [
+          { grade: 'A', minPercent: 80.123 },
+          { grade: 'F', minPercent: 0 },
+        ],
+      },
+      { token },
+    );
+    assert.equal(badDecimalCutoff.status, 400);
   });
 
   it('assignments: post แล้ว delete', async () => {
@@ -420,6 +432,40 @@ describe('grading routes', () => {
       { token },
     );
     assert.equal(res.status, 400);
+  });
+
+  it('validation: awardedPoints ทศนิยม > 2 ตำแหน่ง → 400 และ POST /finalize-expired ปิดใบหมดเวลา', async () => {
+    const { token, userId } = await teacherToken();
+    const created = await server.client.post('/api/classrooms', { name: 'ม.5/3' }, { token });
+    const classroom = await prisma.classroom.findUnique({ where: { id: created.data.classroom.id } });
+    const { exam, textAnswerId } = await setupSubmitted(userId, classroom);
+
+    const badDecimal = await server.client.patch(
+      `/api/grading/answers/${textAnswerId}`,
+      { isCorrect: true, awardedPoints: 1.234 },
+      { token },
+    );
+    assert.equal(badDecimal.status, 400);
+
+    const expiredStudent = await createStudent();
+    await enroll(expiredStudent, classroom);
+    const expiredSub = await prisma.submission.create({
+      data: {
+        examId: exam.id,
+        studentId: expiredStudent.id,
+        status: 'IN_PROGRESS',
+        expiresAt: new Date(Date.now() - 60_000),
+      },
+    });
+
+    const finalized = await server.client.post(
+      `/api/grading/exams/${exam.id}/finalize-expired`,
+      {},
+      { token },
+    );
+    assert.equal(finalized.status, 200);
+    assert.equal(finalized.data.finalized, 1);
+    assert.deepEqual(finalized.data.submissionIds, [expiredSub.id]);
   });
 });
 

@@ -123,6 +123,8 @@ export async function recalculateExamSubmissions(examId, { submissionIds, totalP
     pointsTotal = questions.reduce((sum, question) => sum + toNumber(question.points), 0);
   }
 
+  const targetIds = submissions.map((s) => s.id);
+
   // รวมคะแนนต่อใบใน 1 query (ไม่ดึง textAnswer และไม่วนทีละใบใน Node)
   const aggregates = await tx.$queryRaw`
     SELECT a."submissionId",
@@ -132,8 +134,7 @@ export async function recalculateExamSubmissions(examId, { submissionIds, totalP
                              THEN a."awardedPoints" ELSE 0 END), 0)::float8 AS "manualScore",
            (COUNT(*) FILTER (WHERE a."isCorrect" IS NULL OR a."awardedPoints" IS NULL))::int AS "ungradedCount"
     FROM "answers" AS a
-    JOIN "submissions" AS s ON s."id" = a."submissionId"
-    WHERE s."examId" = ${examId}::uuid
+    WHERE a."submissionId" = ANY(${targetIds}::uuid[])
     GROUP BY a."submissionId"
   `;
 

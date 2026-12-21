@@ -312,3 +312,45 @@ describe('logout', () => {
     await authService.logout('not-a-real-token');
   });
 });
+
+describe('cleanupExpiredRefreshTokens', () => {
+  it('ลบ token ที่หมดอายุและ token ที่ถูกเพิกถอนเกินระยะเก็บ โดยคง token ที่ยังใช้งานอยู่และที่เพิกถอนล่าสุดไว้', async () => {
+    const teacher = await createTeacher();
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const eightDaysAgo = new Date(now.getTime() - 8 * 24 * 60 * 60 * 1000);
+    const twoDaysAgo = new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000);
+    const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+
+    await prisma.refreshToken.createMany({
+      data: [
+        { userId: teacher.id, tokenHash: 'expired-hash', expiresAt: yesterday },
+        {
+          userId: teacher.id,
+          tokenHash: 'stale-revoked-hash',
+          expiresAt: tomorrow,
+          revokedAt: eightDaysAgo,
+        },
+        {
+          userId: teacher.id,
+          tokenHash: 'recent-revoked-hash',
+          expiresAt: tomorrow,
+          revokedAt: twoDaysAgo,
+        },
+        { userId: teacher.id, tokenHash: 'active-hash', expiresAt: tomorrow },
+      ],
+    });
+
+    const deletedCount = await authService.cleanupExpiredRefreshTokens(now);
+    assert.equal(deletedCount, 2);
+
+    const remaining = await prisma.refreshToken.findMany({
+      where: { userId: teacher.id },
+      orderBy: { tokenHash: 'asc' },
+    });
+    assert.deepEqual(
+      remaining.map((row) => row.tokenHash),
+      ['active-hash', 'recent-revoked-hash'],
+    );
+  });
+});

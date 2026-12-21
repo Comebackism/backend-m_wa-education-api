@@ -177,6 +177,73 @@ export async function saveAnswers(submissionId, studentId, answers, { clientIp }
 }
 
 /**
+ * ปิดการส่งข้อสอบภายใน transaction ที่ล็อกใบส่งไว้แล้ว:
+ * สร้าง/อัปเดต Answer ครบทุกข้อ + ตรวจปรนัยอัตโนมัติ + อัปเดตสถานะเป็น SUBMITTED + คำนวณคะแนนใหม่
+ */
+export async function finalizeSubmissionInTx(
+  tx,
+  exam,
+  submission,
+  { submittedAt = new Date(), displayMode } = {},
+) {
+  const savedAnswers = await tx.answer.findMany({ where: { submissionId: submission.id } });
+  const answerMap = new Map(savedAnswers.map((answer) => [answer.questionId, answer]));
+
+  // สร้าง Answer ครบทุกข้อ (ข้อที่ไม่ได้ตอบก็ให้มี record → ครูเห็นว่าเว้นว่าง)
+  // upsert ทั้งชุดใน 1 statement — ใบที่มีอยู่แล้วอัปเดตแค่ผลตรวจอัตโนมัติ
+  // (choiceId/textAnswer เดิมของนักเรียนต้องคงไว้)
+  const rows = exam.questions.map((question) => {
+    const answer = answerMap.get(question.id) ?? { choiceId: null, textAnswer: null };
+    const auto = autoGradeAnswer(question, answer);
+    return {
+      id: randomUUID(),
+      submissionId: submission.id,
+      questionId: question.id,
+      choiceId: answer.choiceId ?? null,
+      textAnswer: answer.textAnswer ?? null,
+      isCorrect: auto.isCorrect,
+      autoGraded: auto.autoGraded,
+      awardedPoints: auto.awardedPoints,
+    };
+  });
+
+  if (rows.length > 0) {
+    await tx.$executeRaw`
+      INSERT INTO "answers" ("id", "submissionId", "questionId", "choiceId", "textAnswer",
+                             "isCorrect", "autoGraded", "awardedPoints", "updatedAt")
+      SELECT v."id", v."submissionId", v."questionId", v."choiceId", v."textAnswer",
+             v."isCorrect", v."autoGraded", v."awardedPoints", (NOW() AT TIME ZONE 'UTC')
+      FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS v(
+        id uuid,
+        "submissionId" uuid,
+        "questionId" uuid,
+        "choiceId" uuid,
+        "textAnswer" text,
+        "isCorrect" boolean,
+        "autoGraded" boolean,
+        "awardedPoints" numeric
+      )
+      ON CONFLICT ("submissionId", "questionId") DO UPDATE
+      SET "isCorrect" = EXCLUDED."isCorrect",
+          "autoGraded" = EXCLUDED."autoGraded",
+          "awardedPoints" = EXCLUDED."awardedPoints",
+          "updatedAt" = (NOW() AT TIME ZONE 'UTC')
+    `;
+  }
+
+  await tx.submission.update({
+    where: { id: submission.id },
+    data: {
+      status: 'SUBMITTED',
+      submittedAt,
+      ...(displayMode ? { displayMode } : {}),
+    },
+  });
+
+  return recalculateSubmission(submission.id, { tx });
+}
+
+/**
  * ส่งข้อสอบ → ปรนัยตรวจอัตโนมัติ, อัตนัยรอครูตรวจ
  * สถานะ: SUBMITTED ("ส่งแล้ว รอตรวจ") หรือ GRADED ถ้าตรวจครบแล้วทุกข้อ
  */
@@ -211,59 +278,7 @@ export async function submitSubmission(submissionId, studentId, { displayMode, c
     // หมายเหตุ: ไม่เช็ค expiresAt ตอน submit — ใบที่เริ่มทำไว้แล้วยังส่งได้แม้หมดเวลา
     // เพื่อไม่ให้นักเรียนเสียคำตอบที่ทำไว้ (การเริ่มใหม่/บันทึกเพิ่มยังถูกบล็อกตามเวลา)
 
-    const savedAnswers = await tx.answer.findMany({ where: { submissionId } });
-    const answerMap = new Map(savedAnswers.map((answer) => [answer.questionId, answer]));
-
-    // สร้าง Answer ครบทุกข้อ (ข้อที่ไม่ได้ตอบก็ให้มี record → ครูเห็นว่าเว้นว่าง)
-    // upsert ทั้งชุดใน 1 statement — ใบที่มีอยู่แล้วอัปเดตแค่ผลตรวจอัตโนมัติ
-    // (choiceId/textAnswer เดิมของนักเรียนต้องคงไว้)
-    const rows = exam.questions.map((question) => {
-      const answer = answerMap.get(question.id) ?? { choiceId: null, textAnswer: null };
-      const auto = autoGradeAnswer(question, answer);
-      return {
-        id: randomUUID(),
-        submissionId,
-        questionId: question.id,
-        choiceId: answer.choiceId ?? null,
-        textAnswer: answer.textAnswer ?? null,
-        isCorrect: auto.isCorrect,
-        autoGraded: auto.autoGraded,
-        awardedPoints: auto.awardedPoints,
-      };
-    });
-
-    await tx.$executeRaw`
-      INSERT INTO "answers" ("id", "submissionId", "questionId", "choiceId", "textAnswer",
-                             "isCorrect", "autoGraded", "awardedPoints", "updatedAt")
-      SELECT v."id", v."submissionId", v."questionId", v."choiceId", v."textAnswer",
-             v."isCorrect", v."autoGraded", v."awardedPoints", (NOW() AT TIME ZONE 'UTC')
-      FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS v(
-        id uuid,
-        "submissionId" uuid,
-        "questionId" uuid,
-        "choiceId" uuid,
-        "textAnswer" text,
-        "isCorrect" boolean,
-        "autoGraded" boolean,
-        "awardedPoints" numeric
-      )
-      ON CONFLICT ("submissionId", "questionId") DO UPDATE
-      SET "isCorrect" = EXCLUDED."isCorrect",
-          "autoGraded" = EXCLUDED."autoGraded",
-          "awardedPoints" = EXCLUDED."awardedPoints",
-          "updatedAt" = (NOW() AT TIME ZONE 'UTC')
-    `;
-
-    await tx.submission.update({
-      where: { id: submissionId },
-      data: {
-        status: 'SUBMITTED',
-        submittedAt: new Date(),
-        ...(displayMode ? { displayMode } : {}),
-      },
-    });
-
-    return recalculateSubmission(submissionId, { tx });
+    return finalizeSubmissionInTx(tx, exam, locked, { displayMode });
   });
 
   // แจ้งครูเจ้าของข้อสอบว่ามีงานส่งเข้ามาใหม่ (ไว้ทำ dashboard "รอตรวจ")

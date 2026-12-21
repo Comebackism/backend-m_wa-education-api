@@ -264,7 +264,7 @@ User ─┬─ role TEACHER → เป็นเจ้าของ Course / Class
 - `POST /api/exams/:examId/publish` จะล้มเหลว (`400`) ถ้า **ยังไม่มีข้อคำถาม** หรือ **ยังไม่ได้มอบหมายให้ห้องเรียนใดเลย**
 - ตอน publish ถ้ายังไม่ตั้งเกณฑ์ตัดเกรด ระบบจะใส่ **A–F มาตรฐาน** ให้ก่อนอัตโนมัติ
 - publish แล้วนักเรียนในห้องที่ถูกมอบหมายจะได้ event `exam:published` (ยิงเฉพาะ **ครั้งแรก** ที่เปลี่ยนสถานะ)
-- `POST /api/exams/:examId/close` ตั้งสถานะเป็น `CLOSED` (นักเรียนทำ/ดึงข้อสอบไม่ได้แล้ว)
+- `POST /api/exams/:examId/close` ตั้งสถานะเป็น `CLOSED` (นักเรียนทำ/ดึงข้อสอบไม่ได้แล้ว) และปิดส่งใบคำตอบที่ยังทำค้างอยู่ (`IN_PROGRESS`) ให้อัตโนมัติ
 
 ### 3) การทำข้อสอบ (ฝั่งนักเรียน)
 
@@ -369,7 +369,7 @@ cp .env.example .env
 | `DOCS_ENABLED` | (ไม่ตั้งค่า) | | เปิด/ปิด Swagger UI — ไม่ตั้งค่า = เปิดใน dev/test, ปิดใน production (ถ้าใส่ใน `.env` ต้องเป็น `true`/`false` เท่านั้น ค่าว่างจะทำให้ config ไม่ผ่าน) |
 | `GLOBAL_RATE_LIMIT_MAX` | `600` | | เพดาน global API ต่อ 15 นาที/ต่อ IP **เฉพาะ dev/test** (production ตรึง 600 ไว้ในโค้ด) |
 | `LOGIN_RATE_LIMIT_MAX` | `10` | | เพดานล็อกอินต่อ 15 นาที/ต่อ IP **เฉพาะ dev/test** (production ตรึง 10 ไว้ในโค้ด) |
-| `REGISTER_RATE_LIMIT_MAX` | `20` | | เพดานสมัครสมาชิกต่อ 1 ชั่วโมง/ต่อ IP **เฉพาะ dev/test** (production ตรึง 20) |
+| `REGISTER_RATE_LIMIT_MAX` | `20` | | เพดานสมัครสมาชิกต่อ 1 ชั่วโมง/ต่อ IP **เฉพาะ dev/test** (production ตรึง 120) |
 | `CHANGE_PASSWORD_RATE_LIMIT_MAX` | `10` | | เพดานเปลี่ยนรหัสผ่านต่อ 15 นาที **เฉพาะ dev/test** (production ตรึง 10) |
 | `RATE_LIMIT_DISABLED` | (ไม่ตั้งค่า) | | `true` = ปิด rate limit ทั้งหมด (ใช้ได้เฉพาะเมื่อ `NODE_ENV` ไม่ใช่ `production`) |
 | `TEST_DATABASE_URL` | (ไม่ตั้งค่า) | | connection string ของ DB เทสต์ (ต้องลงท้าย `_test`; ค่าเริ่มต้นใช้ `localhost:5432`) |
@@ -426,7 +426,7 @@ npm start      # โหมดปกติ
 
 ```bash
 curl http://localhost:4000/health
-# { "status": "ok", "uptime": 1.23, "timestamp": "..." }
+# { "status": "ok", "database": "ok", "uptime": 1.23, "timestamp": "..." }
 ```
 
 ---
@@ -520,7 +520,7 @@ curl http://localhost:4000/health
 | Method | Path | Auth | คำอธิบาย |
 | :--- | :--- | :--- | :--- |
 | GET | `/api` | — | metadata ของ API (ชื่อ, เวอร์ชัน, ลิงก์ docs/endpoints) |
-| GET | `/health` | — | health check (`status`, `uptime`, `timestamp`) |
+| GET | `/health` | — | health check (`status`, `database`, `uptime`, `timestamp` — `503` เมื่อฐานข้อมูลมีปัญหา) |
 
 ### Auth — `/api/auth`
 
@@ -554,7 +554,7 @@ curl http://localhost:4000/health
 | POST | `/api/students/:studentId/reset-password` | รีเซ็ตรหัสผ่านนักเรียน (คืนรหัสใหม่) |
 | GET/POST | `/api/exams` | ข้อสอบ: ดูทั้งหมด (รองรับ `?status=&courseId=`) / สร้างใหม่ (ตั้ง `timeLimitMinutes`, `allowedIpRanges` ได้) |
 | GET/PATCH/DELETE | `/api/exams/:examId` | รายละเอียด (รวม submissionStats) / แก้ไข / ลบ (`?force=true` ถ้ามีคนส่งแล้ว) |
-| POST | `/api/exams/:examId/publish` \| `/close` | เปิด / ปิดการสอบ |
+| POST | `/api/exams/:examId/publish` \| `/close` | เปิด / ปิดการสอบ (`close` ปิดส่งใบ `IN_PROGRESS` ค้างให้อัตโนมัติ) |
 | GET | `/api/exams/default-cutoffs` | เกณฑ์ตัดเกรดมาตรฐาน A–F (ค่าเริ่มต้นของฟอร์ม) |
 | GET | `/api/exams/request-ip` | IP ปัจจุบันของผู้เรียก (ช่วยตั้งค่า `allowedIpRanges`) |
 | GET | `/api/exams/questions/import-template` | ดาวน์โหลดแม่แบบ CSV สำหรับนำเข้าข้อคำถาม (`ประเภท, โจทย์, คะแนน, ตัวเลือก A–D, เฉลย, คำตอบอ้างอิง, คำอธิบาย`) |
@@ -570,6 +570,7 @@ curl http://localhost:4000/health
 | PATCH | `/api/grading/answers/:answerId` | ตรวจอัตนัย: ถูก/ไม่ถูก + หมายเหตุ + ปรับคะแนน |
 | POST | `/api/grading/submissions/:submissionId/release` | **"ส่งผลไปให้นักเรียน"** (รายคน) |
 | POST | `/api/grading/exams/:examId/release` | ปล่อยผลทั้งชุด (ข้ามคนที่ยังตรวจไม่ครบ) |
+| POST | `/api/grading/exams/:examId/finalize-expired` | ปิดและส่งใบคำตอบที่หมดเวลาทำแล้ว (`IN_PROGRESS` ที่ `expiresAt <= now`) |
 | GET | `/api/grading/exams/:examId/stats` | สถิติข้อสอบ: จำนวนรอตรวจ/รอปล่อยผล, คะแนนเฉลี่ย–สูงสุด–ต่ำสุด, การกระจายเกรด, อัตราตอบถูกต่อข้อ |
 | GET | `/api/grading/exams/:examId/export` | ส่งออกผลคะแนนทั้งชุดเป็น CSV (รองรับ `?status=`; UTF-8 เปิดใน Excel ได้) |
 
@@ -710,9 +711,10 @@ curl -X POST http://localhost:4000/api/auth/logout -H "Content-Type: application
 
 | ปลายทาง | ขอบเขต | เพดาน |
 | :--- | :--- | :--- |
-| `/api/*` (Global) | ต่อ IP | **600 ครั้ง / 15 นาที** |
+| `/api/*` (Global) | ต่อ user (Bearer access token) / IP | **600 ครั้ง / 15 นาที** |
 | `POST /api/auth/login` | ต่อ IP | **10 ครั้ง / 15 นาที** |
-| `POST /api/auth/teacher/register` และ `/student/register` | ต่อ IP | **20 ครั้ง / ชั่วโมง** |
+| `POST /api/auth/teacher/register` และ `/student/register` | ต่อ IP | **120 ครั้ง / ชั่วโมง** |
+| `POST /api/auth/refresh` และ `/logout` | ต่อ refresh token (sub) / IP | **30 ครั้ง / 15 นาที** |
 | `PATCH /api/auth/password` | ต่อ user / IP | **10 ครั้ง / 15 นาที** |
 | Import ไฟล์นักเรียน/ข้อคำถาม | ต่อ user / IP | **10 ครั้ง / 15 นาที** |
 | Heavy actions (สร้าง/รีเซ็ตรหัสผ่าน/export CSV) | ต่อ user / IP | **30 ครั้ง / 15 นาที** |
@@ -1024,8 +1026,8 @@ npm run format:check  # ตรวจว่ารูปแบบตรงตา�
 | `/api/docs` เปิดไม่ได้ | `DOCS_ENABLED=false` หรือรันด้วย `NODE_ENV=production` | ตั้ง `DOCS_ENABLED=true` ถ้าจำเป็น |
 | Socket.IO `connect_error: UNAUTHORIZED` | ไม่ได้ส่ง access token หรือ token หมดอายุ | ส่ง `auth: { token }` และ refresh token ให้ใหม่ก่อน |
 | Frontend โดน CORS block | origin ไม่อยู่ใน allow-list | เพิ่ม origin ใน `CORS_ORIGIN` (คั่นหลายค่าด้วย `,`) แล้วรีสตาร์ต |
-| เปิด Cloudflare Tunnel แล้ว IP restriction บล็อกทุกคน / log เห็นแต่ `127.0.0.1` | ยังไม่ได้ตั้ง `TRUST_PROXY` | ตั้ง `TRUST_PROXY=true` ใน `.env` แล้วรีสตาร์ต (ดู [เชื่อมผ่าน Cloudflare Tunnel](#-เชื่อมผ่าน-cloudflare-tunnel)) |
-| หลังเปิด tunnel ล็อกอิน `429` พร้อมกันทั้งระบบ | โควตาถูกนับรวมเป็น IP ของ proxy | อัปเดตโค้ดล่าสุด (rate limit อ่าน IP จริงแล้ว) และตั้ง `TRUST_PROXY=true` |
+| เปิด Cloudflare Tunnel แล้ว IP restriction บล็อกทุกคน / log เห็นแต่ `127.0.0.1` | ยังไม่ได้ตั้ง `TRUST_PROXY` | ตั้ง `TRUST_PROXY=loopback` และ `TRUST_CLOUDFLARE=true` ใน `.env` แล้วรีสตาร์ต (ดู [เชื่อมผ่าน Cloudflare Tunnel](#-เชื่อมผ่าน-cloudflare-tunnel)) |
+| หลังเปิด tunnel ล็อกอิน `429` พร้อมกันทั้งระบบ | โควตาถูกนับรวมเป็น IP ของ proxy | อัปเดตโค้ดล่าสุด (rate limit อ่าน IP จริงแล้ว) และตั้ง `TRUST_PROXY=loopback` + `TRUST_CLOUDFLARE=true` |
 | `npm run seed` ไม่ทำอะไร | seed ข้ามเมื่อมีข้อมูล demo อยู่แล้ว | ใช้ `npm run reset` ถ้าต้องการเริ่มใหม่ |
 | เทสต์พัง `ต้องลงท้าย "_test"` | `TEST_DATABASE_URL` ชี้ฐานข้อมูลที่ไม่ใช่ `_test` | ตั้งชื่อ DB ลงท้าย `_test` (เช่น `wa_education_test`) — เป็นการกันพลาดลบข้อมูลจริง |
 | เทสต์ค้าง/ข้อมูลเพี้ยนเป็นระยะ | รันเทสต์ซ้อนกันบน DB เดียว (TRUNCATE ชนกัน) | รันทีละชุด (`--test-concurrency=1` ให้มาแล้ว) และปิด concurrent build ใน Jenkins |

@@ -247,7 +247,7 @@ describe('classroom service', () => {
     await expectApiError(
       classroomService.updateStudent(teacher, second.id, { studentCode: 'S001' }),
       409,
-      /ถูกใช้งานแล้ว/,
+      /ไม่สามารถใช้อีเมลหรือรหัสนักเรียนนี้ได้/,
     );
   });
 

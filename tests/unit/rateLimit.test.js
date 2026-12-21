@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import express from 'express';
 
 import { env } from '../../src/config/env.js';
+import { signAccessToken, signRefreshToken } from '../../src/lib/jwt.js';
 import {
+  bearerOrIpRateLimitKey,
   changePasswordLimiter,
   globalApiLimiter,
   heavyActionLimiter,
@@ -13,6 +15,7 @@ import {
   logoutLimiter,
   rateLimitKey,
   refreshLimiter,
+  refreshTokenOrIpRateLimitKey,
   userOrIpRateLimitKey,
 } from '../../src/middleware/rateLimit.js';
 
@@ -75,6 +78,71 @@ describe('userOrIpRateLimitKey', () => {
   it('ใช้ user:<id> เมื่อมี req.user.id และถอยไปใช้ rateLimitKey เมื่อไม่มี', () => {
     assert.equal(userOrIpRateLimitKey({ user: { id: 'u-123' }, ip: '203.0.113.9' }), 'user:u-123');
     assert.equal(userOrIpRateLimitKey({ ip: '203.0.113.9' }), '203.0.113.9');
+  });
+});
+
+describe('bearerOrIpRateLimitKey & refreshTokenOrIpRateLimitKey', () => {
+  it('bearerOrIpRateLimitKey ใช้ user:<sub> สำหรับ access token ที่ถูกต้อง และ fallback เป็น IP เมื่อไม่ถูกต้อง/ผิดประเภท', () => {
+    const access = signAccessToken({ id: 'student-1', role: 'STUDENT', email: 's1@test.local' });
+    const refresh = signRefreshToken({ id: 'student-1', role: 'STUDENT' });
+
+    assert.equal(
+      bearerOrIpRateLimitKey({
+        headers: { authorization: `Bearer ${access}` },
+        ip: '203.0.113.50',
+      }),
+      'user:student-1',
+    );
+    assert.equal(
+      bearerOrIpRateLimitKey({
+        headers: { authorization: `Bearer ${refresh}` },
+        ip: '203.0.113.50',
+      }),
+      '203.0.113.50',
+    );
+    assert.equal(
+      bearerOrIpRateLimitKey({
+        headers: { authorization: 'Bearer bad.token.here' },
+        ip: '203.0.113.50',
+      }),
+      '203.0.113.50',
+    );
+    assert.equal(bearerOrIpRateLimitKey({ headers: {}, ip: '203.0.113.50' }), '203.0.113.50');
+  });
+
+  it('refreshTokenOrIpRateLimitKey ใช้ user:<sub> สำหรับ refresh token ที่ถูกต้อง และ fallback เป็น IP เมื่อไม่ถูกต้อง/ผิดประเภท', () => {
+    const access = signAccessToken({ id: 'student-2', role: 'STUDENT', email: 's2@test.local' });
+    const refresh = signRefreshToken({ id: 'student-2', role: 'STUDENT' });
+
+    assert.equal(
+      refreshTokenOrIpRateLimitKey({
+        body: { refreshToken: refresh },
+        ip: '203.0.113.51',
+      }),
+      'user:student-2',
+    );
+    assert.equal(
+      refreshTokenOrIpRateLimitKey({
+        body: { refreshToken: access },
+        ip: '203.0.113.51',
+      }),
+      '203.0.113.51',
+    );
+    assert.equal(
+      refreshTokenOrIpRateLimitKey({
+        body: { refreshToken: '   ' },
+        ip: '203.0.113.51',
+      }),
+      '203.0.113.51',
+    );
+    assert.equal(
+      refreshTokenOrIpRateLimitKey({
+        body: { refreshToken: 'invalid-refresh' },
+        ip: '203.0.113.51',
+      }),
+      '203.0.113.51',
+    );
+    assert.equal(refreshTokenOrIpRateLimitKey({ ip: '203.0.113.51' }), '203.0.113.51');
   });
 });
 
@@ -272,6 +340,61 @@ describe('การบังคับใช้ 429 rate limit', () => {
             headers: { 'CF-Connecting-IP': '198.51.100.42' },
           });
           assert.equal(okGlobal.status, 200);
+        },
+      );
+    });
+  });
+
+  it('NAT exam-room: ผู้ใช้หลายคนบน IP เดียวกันแยกโควตา globalApiLimiter / refreshLimiter / logoutLimiter ตาม token', async () => {
+    await withRateLimitEnabled(async () => {
+      await withExpressApp(
+        (app) => {
+          app.use(express.json());
+          app.get('/api/ping', globalApiLimiter, (_req, res) => res.status(200).json({ ok: true }));
+          app.post('/api/refresh', refreshLimiter, (_req, res) => res.status(200).json({ ok: true }));
+          app.post('/api/logout', logoutLimiter, (_req, res) => res.status(204).end());
+        },
+        async (baseUrl) => {
+          const natIp = '198.51.100.99';
+          const refreshA = signRefreshToken({ id: 'nat-user-a', role: 'STUDENT' });
+          const refreshB = signRefreshToken({ id: 'nat-user-b', role: 'STUDENT' });
+          const accessB = signAccessToken({ id: 'nat-user-b', role: 'STUDENT', email: 'b@test.local' });
+
+          // ผู้ใช้ A ยิง refresh จนครบ 30 ครั้งแล้วโดน 429 บน IP NAT เดียวกัน
+          for (let i = 0; i < 30; i += 1) {
+            const res = await fetch(`${baseUrl}/api/refresh`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': natIp },
+              body: JSON.stringify({ refreshToken: refreshA }),
+            });
+            assert.equal(res.status, 200);
+          }
+          const blockedRefreshA = await fetch(`${baseUrl}/api/refresh`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': natIp },
+            body: JSON.stringify({ refreshToken: refreshA }),
+          });
+          assert.equal(blockedRefreshA.status, 429);
+
+          // ผู้ใช้ B บน IP เดียวกันยัง refresh / logout / เรียก API ได้ปกติ
+          const allowedRefreshB = await fetch(`${baseUrl}/api/refresh`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': natIp },
+            body: JSON.stringify({ refreshToken: refreshB }),
+          });
+          assert.equal(allowedRefreshB.status, 200);
+
+          const allowedLogoutB = await fetch(`${baseUrl}/api/logout`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': natIp },
+            body: JSON.stringify({ refreshToken: refreshB }),
+          });
+          assert.equal(allowedLogoutB.status, 204);
+
+          const allowedGlobalB = await fetch(`${baseUrl}/api/ping`, {
+            headers: { Authorization: `Bearer ${accessB}`, 'CF-Connecting-IP': natIp },
+          });
+          assert.equal(allowedGlobalB.status, 200);
         },
       );
     });

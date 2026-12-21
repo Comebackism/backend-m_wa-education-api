@@ -447,6 +447,56 @@ describe('addStudentToClassroom', () => {
     assert.equal(await prisma.refreshToken.count({ where: { userId: student.id, revokedAt: null } }), 0);
   });
 
+  it('updateStudent ส่ง email เดิม (รวมถึงตัวพิมพ์ใหญ่/ช่องว่างที่ normalize แล้วเท่าเดิม) → ไม่ revoke token และ email/studentCode ซ้ำคืนข้อความเดียวกัน', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const other = await createStudent({ email: uniqueEmail('other-s'), studentCode: 'CODE-OTHER' });
+    await enroll(other, classroom);
+
+    const { student } = await classroomService.createStudent(teacher, {
+      email: uniqueEmail('same-mail'),
+      fullName: 'นักเรียนคงเดิม',
+      studentCode: 'CODE-SAME',
+      classroomId: classroom.id,
+    });
+    await prisma.refreshToken.create({
+      data: {
+        userId: student.id,
+        tokenHash: 'same-mail-hash-1',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+
+    await classroomService.updateStudent(teacher, student.id, {
+      email: `  ${student.email.toUpperCase()}  `,
+      fullName: 'เปลี่ยนชื่ออย่างเดียว',
+    });
+
+    const stored = await prisma.user.findUnique({ where: { id: student.id } });
+    assert.equal(stored.tokenVersion, 0);
+    assert.equal(await prisma.refreshToken.count({ where: { userId: student.id, revokedAt: null } }), 1);
+
+    let emailErr;
+    await assert.rejects(
+      classroomService.updateStudent(teacher, student.id, { email: other.email }),
+      (err) => {
+        emailErr = err;
+        assert.equal(err.statusCode, 409);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      classroomService.updateStudent(teacher, student.id, { studentCode: 'CODE-OTHER' }),
+      (err) => {
+        assert.equal(err.statusCode, 409);
+        assert.equal(err.message, emailErr.message);
+        assert.match(err.message, /ไม่สามารถใช้อีเมลหรือรหัสนักเรียนนี้ได้/);
+        return true;
+      },
+    );
+  });
+
   it('ผูกนักเรียนเดิมด้วยอีเมล (เฉพาะนักเรียนที่ครูคนนี้ดูแล)', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);

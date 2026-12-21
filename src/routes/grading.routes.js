@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { validate } from '../middleware/validate.js';
 import { authenticate, teacherOnly } from '../middleware/auth.js';
 import { heavyActionLimiter } from '../middleware/rateLimit.js';
-import { idParams, optionalQueryString, uuid, withPagination } from '../validators/common.js';
+import { idParams, maxTwoDecimals, optionalQueryString, uuid, withPagination } from '../validators/common.js';
 import * as gradingService from '../services/grading.service.js';
 
 const router = Router();
@@ -36,6 +36,12 @@ router.get(
 // ปล่อยผลทั้งชุด (เฉพาะคนที่ตรวจครบ)
 router.post('/exams/:examId/release', validate({ params: idParams('examId') }), async (req, res) => {
   const result = await gradingService.releaseExamResults(req.user, req.params.examId);
+  res.json(result);
+});
+
+// ปิดและส่งใบคำตอบที่หมดเวลาทำแล้ว (IN_PROGRESS + expiresAt <= now) ของข้อสอบชุดนี้
+router.post('/exams/:examId/finalize-expired', validate({ params: idParams('examId') }), async (req, res) => {
+  const result = await gradingService.finalizeExpiredSubmissions(req.user, req.params.examId);
   res.json(result);
 });
 
@@ -87,7 +93,7 @@ router.patch(
     params: idParams('answerId'),
     body: z.object({
       isCorrect: z.boolean({ error: 'ต้องระบุ isCorrect (true = ถูก, false = ไม่ถูก)' }),
-      awardedPoints: z.coerce.number().min(0).optional(),
+      awardedPoints: maxTwoDecimals(z.coerce.number().min(0), 'คะแนนต้องมีทศนิยมไม่เกิน 2 ตำแหน่ง').optional(),
       graderComment: z.string().max(2000).nullish(),
     }),
   }),

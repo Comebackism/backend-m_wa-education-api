@@ -64,10 +64,17 @@ export async function updateCourse(teacherId, courseId, payload) {
 
 export async function deleteCourse(teacherId, courseId) {
   const course = await getOwnedCourse(teacherId, courseId);
-  const examCount = await prisma.exam.count({ where: { courseId: course.id } });
-  if (examCount > 0) {
-    throw ApiError.conflict(`รายวิชานี้มีข้อสอบอยู่ ${examCount} ชุด — ย้ายหรือลบข้อสอบก่อน`);
-  }
-  await prisma.course.delete({ where: { id: courseId } });
+
+  await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw`SELECT id FROM "courses" WHERE id = ${courseId}::uuid FOR UPDATE`;
+    if (locked.length === 0) throw ApiError.notFound('ไม่พบรายวิชา');
+
+    const examCount = await tx.exam.count({ where: { courseId: course.id } });
+    if (examCount > 0) {
+      throw ApiError.conflict(`รายวิชานี้มีข้อสอบอยู่ ${examCount} ชุด — ย้ายหรือลบข้อสอบก่อน`);
+    }
+    await tx.course.delete({ where: { id: courseId } });
+  });
+
   return { id: courseId };
 }

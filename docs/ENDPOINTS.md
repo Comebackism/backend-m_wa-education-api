@@ -54,7 +54,7 @@
 
 | Method | Path | รายละเอียด | Response หลัก |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/health` | ตรวจสถานะเซิร์ฟเวอร์ | `{ status, uptime, timestamp }` |
+| `GET` | `/health` | ตรวจสถานะเซิร์ฟเวอร์และฐานข้อมูล | `200` `{ status: 'ok', database: 'ok', uptime, timestamp }` / `503` `{ status: 'degraded', database: 'error', ... }` |
 | `GET` | `/api` | แผนที่กลุ่ม endpoint ทั้งหมด | `{ name, version, docs, swagger, endpoints }` |
 | `GET` | `/api/docs` | Swagger UI | HTML |
 | `GET` | `/api/docs/openapi.json` | OpenAPI 3.0 specification | OpenAPI JSON |
@@ -142,7 +142,7 @@
 | `PATCH` | `/api/exams/:examId` | Body: ฟิลด์เดียวกับ `POST /api/exams` (partial) | **200** `{ exam }` |
 | `DELETE` | `/api/exams/:examId` | Query: `force?` (`true` \| `false` — ลบแม้มีการส่งคำตอบแล้ว) | **200** `{ id }` |
 | `POST` | `/api/exams/:examId/publish` | Param: `examId` (ต้องมี ≥ 1 ข้อ และมอบหมาย ≥ 1 ห้อง) | **200** `{ exam }` |
-| `POST` | `/api/exams/:examId/close` | Param: `examId` | **200** `{ exam }` |
+| `POST` | `/api/exams/:examId/close` | Param: `examId` (ปิดสอบ และส่งใบ `IN_PROGRESS` ที่ค้างอยู่ให้อัตโนมัติ) | **200** `{ exam }` |
 
 ### ข้อคำถาม (แก้ไขได้เฉพาะชุดข้อสอบสถานะ `DRAFT`)
 
@@ -172,6 +172,7 @@
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/grading/exams/:examId/submissions` | Query: `status?`, `classroomId?`, `q?`, `page?`, `limit?` | **200** `{ submissions, pagination? }` |
 | `POST` | `/api/grading/exams/:examId/release` | — (ปล่อยผลทั้งชุดเฉพาะใบที่ตรวจครบแล้ว) | **200** `{ released, skipped, message }` |
+| `POST` | `/api/grading/exams/:examId/finalize-expired` | Param: `examId` (ปิดส่งใบ `IN_PROGRESS` ที่หมดเวลา `expiresAt <= now` แล้ว) | **200** `{ finalized, submissionIds }` |
 | `GET` | `/api/grading/exams/:examId/stats` | Query: `classroomId?`, `q?` | **200** `{ stats }` (`exam`, `summary`, `scores`, `gradeDistribution`, `questions`) |
 | `GET` | `/api/grading/exams/:examId/export` | Query: `status?`, `classroomId?`, `q?` | **200** ไฟล์ `text/csv` (UTF-8 BOM) ผลคะแนน |
 | `GET` | `/api/grading/submissions/:submissionId` | Param: `submissionId` | **200** `{ submission }` (คำตอบทุกข้อ + เฉลย/แนวคำตอบ) |

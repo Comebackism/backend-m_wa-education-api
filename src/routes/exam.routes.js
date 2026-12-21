@@ -6,7 +6,7 @@ import { importLimiter } from '../middleware/rateLimit.js';
 import { uploadSingleFile } from '../middleware/upload.js';
 import { ApiError } from '../lib/errors.js';
 import { formatIp, getClientIp, normalizeIp, validateIpRules } from '../lib/ipAllowlist.js';
-import { booleanQuery, idParams, uuid, withPagination } from '../validators/common.js';
+import { booleanQuery, idParams, maxTwoDecimals, uuid, withPagination } from '../validators/common.js';
 import { DEFAULT_CUTOFFS } from '../services/exam.service.js';
 import * as examService from '../services/exam.service.js';
 
@@ -44,13 +44,10 @@ const choiceSchema = z.object({
 const questionBody = z.object({
   type: z.enum(['MULTIPLE_CHOICE', 'SHORT_ANSWER', 'LONG_ANSWER']),
   prompt: z.string().trim().min(1).max(20000),
-  points: z.coerce
-    .number()
-    .positive('คะแนนต้องมากกว่า 0')
-    .max(1000)
-    .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
-      message: 'คะแนนต้องมีทศนิยมไม่เกิน 2 ตำแหน่ง',
-    }),
+  points: maxTwoDecimals(
+    z.coerce.number().positive('คะแนนต้องมากกว่า 0').max(1000),
+    'คะแนนต้องมีทศนิยมไม่เกิน 2 ตำแหน่ง',
+  ),
   order: z.number().int().min(0).optional(),
   referenceText: z.string().max(20000).nullish(),
   explanation: z.string().max(20000).nullish(),
@@ -62,7 +59,7 @@ const cutoffsBody = z.object({
     .array(
       z.object({
         grade: z.string().trim().min(1).max(5),
-        minPercent: z.coerce.number().min(0).max(100),
+        minPercent: maxTwoDecimals(z.coerce.number().min(0).max(100), 'เปอร์เซ็นต์ต้องมีทศนิยมไม่เกิน 2 ตำแหน่ง'),
       }),
     )
     .min(1, 'ต้องมีเกณฑ์อย่างน้อย 1 ระดับ')

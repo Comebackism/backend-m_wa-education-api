@@ -92,8 +92,8 @@ export async function assertStudentOfTeacher(teacherId, studentId, db = prisma) 
  */
 async function assertCanMutateStudentAccount(teacherId, studentId, db) {
   await db.$queryRaw`SELECT id FROM "users" WHERE id = ${studentId}::uuid FOR UPDATE`;
-  await assertStudentOfTeacher(teacherId, studentId, db);
-  if (isAdminActor(teacherId)) return;
+  const student = await assertStudentOfTeacher(teacherId, studentId, db);
+  if (isAdminActor(teacherId)) return student;
 
   const sharedWithOtherTeacher = await db.enrollment.findFirst({
     where: {
@@ -105,6 +105,7 @@ async function assertCanMutateStudentAccount(teacherId, studentId, db) {
   if (sharedWithOtherTeacher) {
     throw ApiError.forbidden('ไม่สามารถแก้ไขบัญชีนักเรียนที่ลงทะเบียนในห้องเรียนของครูท่านอื่นได้');
   }
+  return student;
 }
 
 export async function createClassroom(teacherId, { name, courseId }) {
@@ -228,28 +229,20 @@ export async function exportClassroomStudentsCsv(teacherId, classroomId) {
   };
 }
 
-/**
- * เพิ่มนักเรียนเข้าห้องเรียน (ปุ่ม "+" ของครู)
- * - ถ้ามีบัญชีอยู่แล้ว → ส่ง studentId / email / studentCode มาเพื่อผูกเข้าห้อง
- * - ถ้ายังไม่มีบัญชี → ส่ง email + fullName มา ระบบจะสร้างบัญชีให้ พร้อมรหัสผ่านชั่วคราว
- */
-export async function addStudentToClassroom(teacherId, classroomId, payload) {
-  await getOwnedClassroom(teacherId, classroomId);
+async function resolveManagedStudentForClassroom(db, teacherId, payload, email) {
+  const byId = payload.studentId ? await db.user.findUnique({ where: { id: payload.studentId } }) : null;
+  const byEmail = email ? await db.user.findUnique({ where: { email } }) : null;
+  const byCode = payload.studentCode
+    ? await db.user.findUnique({ where: { studentCode: payload.studentCode } })
+    : null;
 
-  const email = normalizeEmail(payload.email);
-  const [byId, byEmail, byCode] = await Promise.all([
-    payload.studentId ? prisma.user.findUnique({ where: { id: payload.studentId } }) : null,
-    email ? prisma.user.findUnique({ where: { email } }) : null,
-    payload.studentCode ? prisma.user.findUnique({ where: { studentCode: payload.studentCode } }) : null,
-  ]);
-
-  if (payload.studentId && (!byId || !(await isStudentManagedByTeacher(prisma, teacherId, byId)))) {
+  if (payload.studentId && (!byId || !(await isStudentManagedByTeacher(db, teacherId, byId)))) {
     throw ApiError.notFound('ไม่พบนักเรียนคนนี้ในห้องเรียนของคุณ');
   }
-  if (byEmail && !(await isStudentManagedByTeacher(prisma, teacherId, byEmail))) {
+  if (byEmail && !(await isStudentManagedByTeacher(db, teacherId, byEmail))) {
     throw ApiError.conflict(STUDENT_CONFLICT_MESSAGE);
   }
-  if (byCode && !(await isStudentManagedByTeacher(prisma, teacherId, byCode))) {
+  if (byCode && !(await isStudentManagedByTeacher(db, teacherId, byCode))) {
     throw ApiError.conflict(STUDENT_CONFLICT_MESSAGE);
   }
 
@@ -266,38 +259,82 @@ export async function addStudentToClassroom(teacherId, classroomId, payload) {
     throw ApiError.conflict('รหัสนักเรียนนี้ถูกใช้งานโดยบัญชีอื่นแล้ว');
   }
 
-  let student = byId ?? byEmail ?? byCode ?? null;
-
+  const student = byId ?? byEmail ?? byCode ?? null;
   if (student && student.role !== 'STUDENT') {
     throw ApiError.badRequest('ผู้ใช้รายนี้ไม่ใช่บทบาท STUDENT');
   }
+  return student;
+}
+
+/**
+ * เพิ่มนักเรียนเข้าห้องเรียน (ปุ่ม "+" ของครู)
+ * - ถ้ามีบัญชีอยู่แล้ว → ส่ง studentId / email / studentCode มาเพื่อผูกเข้าห้อง
+ * - ถ้ายังไม่มีบัญชี → ส่ง email + fullName มา ระบบจะสร้างบัญชีให้ พร้อมรหัสผ่านชั่วคราว
+ */
+export async function addStudentToClassroom(teacherId, classroomId, payload) {
+  await getOwnedClassroom(teacherId, classroomId);
+
+  const email = normalizeEmail(payload.email);
+  const prechecked = await resolveManagedStudentForClassroom(prisma, teacherId, payload, email);
 
   let temporaryPassword = null;
-  if (!student) {
+  let passwordHash = null;
+  if (!prechecked) {
     if (!email || !payload.fullName) {
       throw ApiError.badRequest('ต้องระบุ email และ fullName เมื่อสร้างบัญชีนักเรียนใหม่');
     }
     temporaryPassword = resolveTemporaryPassword(payload);
-    student = await prisma.user.create({
-      data: {
-        email,
-        fullName: payload.fullName,
-        studentCode: payload.studentCode ?? null,
-        role: 'STUDENT',
-        passwordHash: await hashPassword(temporaryPassword),
-        createdById: actorId(teacherId),
-      },
-    });
+    passwordHash = await hashPassword(temporaryPassword);
   }
 
-  const existing = await prisma.enrollment.findUnique({
-    where: { classroomId_studentId: { classroomId, studentId: student.id } },
-  });
-  if (existing) throw ApiError.conflict('นักเรียนคนนี้อยู่ในห้องเรียนนี้แล้ว');
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      let student = await resolveManagedStudentForClassroom(tx, teacherId, payload, email);
+      let usedTempPassword = null;
 
-  await prisma.enrollment.create({ data: { classroomId, studentId: student.id } });
+      if (!student) {
+        if (!email || !payload.fullName) {
+          throw ApiError.badRequest('ต้องระบุ email และ fullName เมื่อสร้างบัญชีนักเรียนใหม่');
+        }
+        if (!passwordHash) {
+          temporaryPassword = resolveTemporaryPassword(payload);
+          passwordHash = await hashPassword(temporaryPassword);
+        }
+        usedTempPassword = temporaryPassword;
+        student = await tx.user.create({
+          data: {
+            email,
+            fullName: payload.fullName,
+            studentCode: payload.studentCode ?? null,
+            role: 'STUDENT',
+            passwordHash,
+            createdById: actorId(teacherId),
+          },
+        });
+      }
 
-  return { student: publicUser(student), temporaryPassword };
+      const existing = await tx.enrollment.findUnique({
+        where: { classroomId_studentId: { classroomId, studentId: student.id } },
+      });
+      if (existing) throw ApiError.conflict('นักเรียนคนนี้อยู่ในห้องเรียนนี้แล้ว');
+
+      await tx.enrollment.create({ data: { classroomId, studentId: student.id } });
+      return { student, temporaryPassword: usedTempPassword };
+    });
+
+    return { student: publicUser(result.student), temporaryPassword: result.temporaryPassword };
+  } catch (error) {
+    if (error?.code !== 'P2002') throw error;
+    const metaText = JSON.stringify(error.meta ?? '');
+    if (
+      metaText.includes('Enrollment') ||
+      metaText.includes('enrollments') ||
+      metaText.includes('classroomId')
+    ) {
+      throw ApiError.conflict('นักเรียนคนนี้อยู่ในห้องเรียนนี้แล้ว');
+    }
+    throw ApiError.conflict(STUDENT_CONFLICT_MESSAGE);
+  }
 }
 
 /** ข้อความสรุปผลการนำเข้ารายชื่อ ให้ frontend แสดงในกล่องแจ้งเตือนได้เลย */
@@ -333,12 +370,11 @@ async function resolveStudentImportPlan(client, teacherId, classroomId, students
       : {}),
   };
 
-  const [usersByEmail, usersByCode] = await Promise.all([
-    client.user.findMany({ where: { email: { in: emails } }, select: userSelect }),
+  const usersByEmail = await client.user.findMany({ where: { email: { in: emails } }, select: userSelect });
+  const usersByCode =
     codes.length > 0
-      ? client.user.findMany({ where: { studentCode: { in: codes } }, select: userSelect })
-      : Promise.resolve([]),
-  ]);
+      ? await client.user.findMany({ where: { studentCode: { in: codes } }, select: userSelect })
+      : [];
   const emailMap = new Map(usersByEmail.map((user) => [user.email, user]));
   const codeMap = new Map(usersByCode.map((user) => [user.studentCode, user]));
 
@@ -588,17 +624,23 @@ export async function updateClassroom(teacherId, classroomId, payload) {
 export async function deleteClassroom(teacherId, classroomId) {
   const classroom = await getOwnedClassroom(teacherId, classroomId);
 
-  const submissionCount = await prisma.submission.count({
-    where: {
-      exam: { assignments: { some: { classroomId: classroom.id } } },
-      student: { enrollments: { some: { classroomId: classroom.id } } },
-    },
-  });
-  if (submissionCount > 0) {
-    throw ApiError.conflict('ห้องเรียนนี้มีข้อสอบที่มีการส่งคำตอบแล้ว — ลบไม่ได้เพื่อไม่ให้ประวัติคะแนนหาย');
-  }
+  await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw`SELECT id FROM "classrooms" WHERE id = ${classroomId}::uuid FOR UPDATE`;
+    if (locked.length === 0) throw ApiError.notFound('ไม่พบห้องเรียน');
 
-  await prisma.classroom.delete({ where: { id: classroomId } });
+    const submissionCount = await tx.submission.count({
+      where: {
+        exam: { assignments: { some: { classroomId: classroom.id } } },
+        student: { enrollments: { some: { classroomId: classroom.id } } },
+      },
+    });
+    if (submissionCount > 0) {
+      throw ApiError.conflict('ห้องเรียนนี้มีข้อสอบที่มีการส่งคำตอบแล้ว — ลบไม่ได้เพื่อไม่ให้ประวัติคะแนนหาย');
+    }
+
+    await tx.classroom.delete({ where: { id: classroomId } });
+  });
+
   return { id: classroomId };
 }
 
@@ -733,23 +775,24 @@ export async function createStudent(teacherId, payload) {
 
 export async function updateStudent(teacherId, studentId, payload) {
   const email = payload.email !== undefined ? normalizeEmail(payload.email) : undefined;
-  const shouldRevoke = payload.isActive === false || email !== undefined;
 
-  const student = await prisma.$transaction(async (tx) => {
-    await assertCanMutateStudentAccount(teacherId, studentId, tx);
+  const { student, revoked } = await prisma.$transaction(async (tx) => {
+    const currentStudent = await assertCanMutateStudentAccount(teacherId, studentId, tx);
+    const emailChanged = email !== undefined && email !== currentStudent.email;
+    const shouldRevoke = payload.isActive === false || emailChanged;
 
     if (email !== undefined) {
       const emailTaken = await tx.user.findFirst({
         where: { email, NOT: { id: studentId } },
       });
-      if (emailTaken) throw ApiError.conflict('อีเมลนี้ถูกใช้งานแล้ว');
+      if (emailTaken) throw ApiError.conflict(STUDENT_CONFLICT_MESSAGE);
     }
 
     if (payload.studentCode) {
       const taken = await tx.user.findFirst({
         where: { studentCode: payload.studentCode, NOT: { id: studentId } },
       });
-      if (taken) throw ApiError.conflict('รหัสนักเรียนนี้ถูกใช้งานแล้ว');
+      if (taken) throw ApiError.conflict(STUDENT_CONFLICT_MESSAGE);
     }
 
     const updated = await tx.user.update({
@@ -770,10 +813,10 @@ export async function updateStudent(teacherId, studentId, payload) {
       });
     }
 
-    return updated;
+    return { student: updated, revoked: shouldRevoke };
   });
 
-  if (shouldRevoke) {
+  if (revoked) {
     disconnectUserSockets(studentId);
   }
   return publicUser(student);

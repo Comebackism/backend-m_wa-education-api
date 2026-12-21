@@ -11,6 +11,18 @@ export const optionalQueryString = z.string().trim().min(1).max(100).optional();
 export const MIN_PASSWORD_LENGTH = 8;
 export const MAX_BCRYPT_BYTES = 72;
 
+export function hasAtMostTwoDecimals(value) {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    Math.abs(value * 100 - Math.round(value * 100)) < 1e-6
+  );
+}
+
+export function maxTwoDecimals(schema, message = 'ต้องมีทศนิยมไม่เกิน 2 ตำแหน่ง') {
+  return schema.refine(hasAtMostTwoDecimals, { message });
+}
+
 export function isWithinBcryptByteLimit(value) {
   return typeof value === 'string' && Buffer.byteLength(value, 'utf8') <= MAX_BCRYPT_BYTES;
 }

@@ -104,17 +104,30 @@ export const openApiDocument = {
     '/health': {
       get: {
         tags: ['System'],
-        summary: 'ตรวจสอบสถานะเซิร์ฟเวอร์',
+        summary: 'ตรวจสอบสถานะเซิร์ฟเวอร์และฐานข้อมูล',
         security: [],
         responses: {
-          ...ok('เซิร์ฟเวอร์ทำงานปกติ', {
+          ...ok('เซิร์ฟเวอร์และฐานข้อมูลทำงานปกติ', {
             type: 'object',
             properties: {
               status: { type: 'string', example: 'ok' },
+              database: { type: 'string', enum: ['ok', 'error'], example: 'ok' },
               uptime: { type: 'number', example: 123.45 },
               timestamp: { type: 'string', format: 'date-time' },
             },
           }),
+          503: {
+            description: 'เชื่อมต่อฐานข้อมูลไม่สำเร็จ (degraded)',
+            content: json({
+              type: 'object',
+              properties: {
+                status: { type: 'string', example: 'degraded' },
+                database: { type: 'string', enum: ['ok', 'error'], example: 'error' },
+                uptime: { type: 'number', example: 123.45 },
+                timestamp: { type: 'string', format: 'date-time' },
+              },
+            }),
+          },
         },
       },
     },
@@ -829,6 +842,8 @@ export const openApiDocument = {
       post: {
         tags: ['Exams'],
         summary: 'ปิดการสอบ (CLOSED)',
+        description:
+          'ปิดรับการทำข้อสอบ · หากยังมีใบคำตอบที่ทำค้างอยู่ (`IN_PROGRESS`) ระบบจะปิดและส่งให้อัตโนมัติ (ตรวจปรนัยและแจ้งครู)',
         responses: {
           ...ok('ปิดสอบสำเร็จ', { type: 'object', required: ['exam'], properties: { exam: ref('Exam') } }),
           ...pick(400, 401, 403, 404, 500),
@@ -1157,6 +1172,30 @@ export const openApiDocument = {
               released: { type: 'integer', description: 'จำนวนที่ปล่อยสำเร็จ' },
               skipped: { type: 'integer', description: 'จำนวนที่ข้ามเพราะยังตรวจไม่ครบ' },
               message: { type: 'string' },
+            },
+          }),
+          ...pick(400, 401, 403, 404, 500),
+        },
+      },
+    },
+    '/api/grading/exams/{examId}/finalize-expired': {
+      parameters: [pathParam('examId', 'รหัสข้อสอบ')],
+      post: {
+        tags: ['Grading'],
+        summary: 'ปิดและส่งใบคำตอบที่หมดเวลาทำแล้ว',
+        description:
+          'ค้นหาใบคำตอบสถานะ `IN_PROGRESS` ที่หมดเวลา (`expiresAt <= now`) ของข้อสอบชุดนี้ แล้วปิดส่ง + ตรวจปรนัยอัตโนมัติ (ไม่แตะใบที่ยังไม่หมดเวลาหรือไม่ได้จำกัดเวลา)',
+        responses: {
+          ...ok('ผลการปิดใบคำตอบที่หมดเวลา', {
+            type: 'object',
+            required: ['finalized', 'submissionIds'],
+            properties: {
+              finalized: { type: 'integer', description: 'จำนวนใบคำตอบที่ถูกปิดส่ง' },
+              submissionIds: {
+                type: 'array',
+                items: { type: 'string', format: 'uuid' },
+                description: 'รายการ submissionId ที่ถูกปิดส่ง',
+              },
             },
           }),
           ...pick(400, 401, 403, 404, 500),

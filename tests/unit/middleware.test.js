@@ -17,7 +17,8 @@ import {
 import { errorHandler, notFoundHandler } from '../../src/middleware/error.js';
 import { ApiError } from '../../src/lib/errors.js';
 import { signAccessToken, signRefreshToken } from '../../src/lib/jwt.js';
-import { createShutdown } from '../../src/server.js';
+import { createApp } from '../../src/app.js';
+import { createShutdown, registerProcessHandlers } from '../../src/server.js';
 
 /** เทสต์ middleware ที่ไม่ต้องใช้ DB: validate / auth / requireRole / error handler / production app / shutdown */
 
@@ -310,7 +311,7 @@ describe('NODE_ENV=production app & errorHandler', () => {
     const script = `
       import { createApp } from './src/app.js';
       import { errorHandler } from './src/middleware/error.js';
-      const app = createApp();
+      const app = createApp({ checkDb: async () => 1 });
       const server = app.listen(0);
       await new Promise((r) => server.once('listening', r));
       const base = 'http://127.0.0.1:' + server.address().port;
@@ -452,6 +453,94 @@ describe('server createShutdown', () => {
       assert.equal(exitTimeout.mock.calls[0].arguments[0], 1);
     } finally {
       logSpy.mock.restore();
+    }
+  });
+
+  it('รองรับ onBeforeClose และ exitCode ที่กำหนดเองได้', async () => {
+    const calls = [];
+    const exit = mock.fn();
+    const logSpy = mock.method(console, 'log', () => {});
+    try {
+      const shutdown = createShutdown({
+        server: { listening: false },
+        closeIo: async () => calls.push('closeIo'),
+        disconnect: async () => calls.push('disconnect'),
+        onBeforeClose: () => calls.push('beforeClose'),
+        exit,
+      });
+
+      await shutdown('unhandledRejection', 1);
+      assert.deepEqual(calls, ['beforeClose', 'closeIo', 'disconnect']);
+      assert.equal(exit.mock.calls[0].arguments[0], 1);
+    } finally {
+      logSpy.mock.restore();
+    }
+  });
+});
+
+describe('registerProcessHandlers', () => {
+  it('ติดตั้งและเรียก shutdown ด้วย signal/exitCode ที่ถูกต้องสำหรับ SIGINT, SIGTERM, unhandledRejection, uncaughtException', async () => {
+    const { EventEmitter } = await import('node:events');
+    const fakeProc = new EventEmitter();
+    const calls = [];
+    const shutdown = mock.fn(async (signal, exitCode) => {
+      calls.push({ signal, exitCode });
+    });
+
+    const errSpy = mock.method(console, 'error', () => {});
+    const detach = registerProcessHandlers(shutdown, fakeProc);
+    try {
+      fakeProc.emit('SIGINT');
+      fakeProc.emit('SIGTERM');
+      fakeProc.emit('unhandledRejection', new Error('boom-rejection'));
+      fakeProc.emit('uncaughtException', new Error('boom-exception'));
+
+      assert.deepEqual(calls, [
+        { signal: 'SIGINT', exitCode: 0 },
+        { signal: 'SIGTERM', exitCode: 0 },
+        { signal: 'unhandledRejection', exitCode: 1 },
+        { signal: 'uncaughtException', exitCode: 1 },
+      ]);
+      assert.equal(errSpy.mock.callCount(), 2);
+    } finally {
+      detach();
+      errSpy.mock.restore();
+    }
+  });
+});
+
+describe('GET /health', () => {
+  it('ตอบ 200 ok เมื่อฐานข้อมูลปกติ และตอบ 503 degraded เมื่อฐานข้อมูลล้มเหลว', async () => {
+    const healthyApp = createApp({ checkDb: async () => [{ '?column?': 1 }] });
+    const healthyServer = healthyApp.listen(0);
+    await new Promise((resolve) => healthyServer.once('listening', resolve));
+    try {
+      const res = await fetch(`http://127.0.0.1:${healthyServer.address().port}/health`);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.status, 'ok');
+      assert.equal(body.database, 'ok');
+      assert.equal(typeof body.uptime, 'number');
+      assert.ok(body.timestamp);
+    } finally {
+      await new Promise((resolve) => healthyServer.close(resolve));
+    }
+
+    const degradedApp = createApp({
+      checkDb: async () => {
+        throw new Error('db down');
+      },
+    });
+    const degradedServer = degradedApp.listen(0);
+    await new Promise((resolve) => degradedServer.once('listening', resolve));
+    try {
+      const res = await fetch(`http://127.0.0.1:${degradedServer.address().port}/health`);
+      assert.equal(res.status, 503);
+      const body = await res.json();
+      assert.equal(body.status, 'degraded');
+      assert.equal(body.database, 'error');
+    } finally {
+      await new Promise((resolve) => degradedServer.close(resolve));
     }
   });
 });

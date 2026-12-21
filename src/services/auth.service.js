@@ -255,3 +255,13 @@ export async function logout(refreshToken) {
     data: { revokedAt: new Date() },
   });
 }
+
+export async function cleanupExpiredRefreshTokens(now = new Date(), db = prisma) {
+  const staleRevokedBefore = new Date(now.getTime() - REVOKED_TOKEN_RETENTION_MS);
+  const deleted = await db.refreshToken.deleteMany({
+    where: {
+      OR: [{ expiresAt: { lt: now } }, { revokedAt: { lt: staleRevokedBefore } }],
+    },
+  });
+  return deleted.count;
+}

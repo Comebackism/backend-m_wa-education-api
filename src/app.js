@@ -3,17 +3,18 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import { corsOrigins, docsEnabled, env, isProduction, trustProxy } from './config/env.js';
+import { prisma } from './lib/prisma.js';
 import apiRoutes from './routes/index.js';
 import docsRoutes from './routes/docs.routes.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
 import { globalApiLimiter } from './middleware/rateLimit.js';
 
-export function createApp() {
+export function createApp({ checkDb = () => prisma.$queryRaw`SELECT 1` } = {}) {
   const app = express();
 
   app.disable('x-powered-by');
   // trust proxy ต้องตรงกับ infrastructure: ไม่ตั้งค่า → prod ใช้ 1 hop, dev ปิด
-  // (ตอนรันหลัง Cloudflare Tunnel ให้ตั้ง TRUST_PROXY=true เพื่อให้ req.ip เป็น IP จริง)
+  // (ตอนรันหลัง Cloudflare Tunnel ให้ตั้ง TRUST_PROXY=loopback และ TRUST_CLOUDFLARE=true)
   app.set('trust proxy', trustProxy);
 
   app.use(helmet());
@@ -26,8 +27,21 @@ export function createApp() {
     app.use(morgan(isProduction ? 'combined' : 'dev'));
   }
 
-  app.get('/health', (req, res) => {
-    res.json({ status: 'ok', uptime: process.uptime(), timestamp: new Date().toISOString() });
+  app.get('/health', async (req, res) => {
+    let database = 'ok';
+    try {
+      await checkDb();
+    } catch {
+      database = 'error';
+    }
+
+    const healthy = database === 'ok';
+    res.status(healthy ? 200 : 503).json({
+      status: healthy ? 'ok' : 'degraded',
+      database,
+      uptime: process.uptime(),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.use('/api', globalApiLimiter, apiRoutes);

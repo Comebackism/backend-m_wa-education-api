@@ -22,8 +22,12 @@ import { parsePagination, runPaginated } from '../lib/pagination.js';
 import { toCsv } from '../lib/csv.js';
 import { normalizeIpRules } from '../lib/ipAllowlist.js';
 import { QUESTION_IMPORT_HEADERS, readQuestionImportFile } from '../lib/questionImport.js';
-import { emitToUsers } from '../realtime/emit.js';
+import { emitToUser, emitToUsers } from '../realtime/emit.js';
 import { RealtimeEvent } from '../realtime/events.js';
+import { finalizeSubmissionInTx } from './submission.service.js';
+
+export const MAX_QUESTIONS_PER_EXAM = 500;
+export const MAX_EXAM_TOTAL_POINTS = 99999.99;
 
 /** เกณฑ์ตัดเกรดมาตรฐาน A–F (เปอร์เซ็นต์) — ใช้เมื่อครูไม่ได้กำหนดเอง */
 export const DEFAULT_CUTOFFS = [
@@ -135,19 +139,57 @@ export async function updateExam(teacherId, examId, payload) {
 
 export async function deleteExam(teacherId, examId, { force = false } = {}) {
   await getOwnedExam(teacherId, examId);
-  const submissionCount = await prisma.submission.count({ where: { examId } });
 
-  if (submissionCount > 0 && !force) {
-    throw ApiError.conflict(`ข้อสอบนี้มีการส่งคำตอบแล้ว ${submissionCount} ครั้ง — ถ้าต้องการลบจริงให้ส่ง force = true`);
-  }
+  await prisma.$transaction(async (tx) => {
+    await lockExam(tx, examId);
+    const submissionCount = await tx.submission.count({ where: { examId } });
 
-  await prisma.exam.delete({ where: { id: examId } });
+    if (submissionCount > 0 && !force) {
+      throw ApiError.conflict(`ข้อสอบนี้มีการส่งคำตอบแล้ว ${submissionCount} ครั้ง — ถ้าต้องการลบจริงให้ส่ง force = true`);
+    }
+
+    await tx.exam.delete({ where: { id: examId } });
+  });
+
   return { id: examId };
 }
 
 // ---------------------------------------------------------------------------
 // questions
 // ---------------------------------------------------------------------------
+
+async function lockExam(tx, examId) {
+  const rows = await tx.$queryRaw`
+    SELECT id, status, "teacherId", title
+    FROM "exams"
+    WHERE id = ${examId}::uuid
+    FOR UPDATE
+  `;
+  const exam = rows[0];
+  if (!exam) throw ApiError.notFound('ไม่พบข้อสอบ');
+  return exam;
+}
+
+async function getExamQuestionSummary(tx, examId) {
+  const agg = await tx.question.aggregate({
+    where: { examId },
+    _count: { _all: true },
+    _sum: { points: true },
+  });
+  return {
+    currentCount: agg._count._all,
+    currentPoints: toNumber(agg._sum.points ?? 0),
+  };
+}
+
+function assertExamQuestionLimits({ currentCount = 0, addCount = 0, currentPoints = 0, deltaPoints = 0 }) {
+  if (currentCount + addCount > MAX_QUESTIONS_PER_EXAM) {
+    throw ApiError.badRequest(`ชุดข้อสอบมีข้อคำถามได้สูงสุด ${MAX_QUESTIONS_PER_EXAM} ข้อ`);
+  }
+  if (round2(currentPoints + deltaPoints) > MAX_EXAM_TOTAL_POINTS) {
+    throw ApiError.badRequest(`คะแนนรวมของข้อสอบต้องไม่เกิน ${MAX_EXAM_TOTAL_POINTS} คะแนน`);
+  }
+}
 
 function assertDraftExam(exam) {
   if (exam.status !== 'DRAFT') {
@@ -172,68 +214,93 @@ function validateQuestionPayload(type, choices) {
 }
 
 export async function addQuestion(teacherId, examId, payload) {
-  const exam = await getOwnedExam(teacherId, examId);
-  assertDraftExam(exam);
+  await getOwnedExam(teacherId, examId);
   validateQuestionPayload(payload.type, payload.choices);
 
-  const last = await prisma.question.findFirst({
-    where: { examId },
-    orderBy: { order: 'desc' },
-    select: { order: true },
+  const question = await prisma.$transaction(async (tx) => {
+    const locked = await lockExam(tx, examId);
+    assertDraftExam(locked);
+
+    const { currentCount, currentPoints } = await getExamQuestionSummary(tx, examId);
+    assertExamQuestionLimits({
+      currentCount,
+      addCount: 1,
+      currentPoints,
+      deltaPoints: payload.points,
+    });
+
+    const last = await tx.question.findFirst({
+      where: { examId },
+      orderBy: { order: 'desc' },
+      select: { order: true },
+    });
+
+    const created = await tx.question.create({
+      data: {
+        examId,
+        type: payload.type,
+        prompt: payload.prompt,
+        points: payload.points,
+        order: payload.order ?? (last?.order ?? 0) + 1,
+        referenceText: payload.referenceText ?? null,
+        explanation: payload.explanation ?? null,
+        ...(payload.type === 'MULTIPLE_CHOICE'
+          ? {
+              choices: {
+                create: payload.choices.map((choice, index) => ({
+                  label: choice.label,
+                  text: choice.text,
+                  isCorrect: choice.isCorrect,
+                  order: choice.order ?? index,
+                })),
+              },
+            }
+          : {}),
+      },
+      include: questionInclude,
+    });
+
+    await recalculateExamTotals(examId, { tx });
+    return created;
   });
 
-  const question = await prisma.question.create({
-    data: {
-      examId,
-      type: payload.type,
-      prompt: payload.prompt,
-      points: payload.points,
-      order: payload.order ?? (last?.order ?? 0) + 1,
-      referenceText: payload.referenceText ?? null,
-      explanation: payload.explanation ?? null,
-      ...(payload.type === 'MULTIPLE_CHOICE'
-        ? {
-            choices: {
-              create: payload.choices.map((choice, index) => ({
-                label: choice.label,
-                text: choice.text,
-                isCorrect: choice.isCorrect,
-                order: choice.order ?? index,
-              })),
-            },
-          }
-        : {}),
-    },
-    include: questionInclude,
-  });
-
-  await recalculateExamTotals(examId);
   return serializeQuestion(question);
 }
 
 export async function updateQuestion(teacherId, examId, questionId, payload) {
-  const exam = await getOwnedExam(teacherId, examId);
-  assertDraftExam(exam);
-
-  const existing = await prisma.question.findFirst({
-    where: { id: questionId, examId },
-    include: questionInclude,
-  });
-  if (!existing) throw ApiError.notFound('ไม่พบข้อสอบข้อนี้');
-
-  const nextType = payload.type ?? existing.type;
-  const nextChoices = payload.choices;
-  validateQuestionPayload(
-    nextType,
-    nextType === 'MULTIPLE_CHOICE' ? (nextChoices ?? existing.choices) : undefined,
-  );
+  await getOwnedExam(teacherId, examId);
 
   const question = await prisma.$transaction(async (tx) => {
+    const locked = await lockExam(tx, examId);
+    assertDraftExam(locked);
+
+    const existing = await tx.question.findFirst({
+      where: { id: questionId, examId },
+      include: questionInclude,
+    });
+    if (!existing) throw ApiError.notFound('ไม่พบข้อสอบข้อนี้');
+
+    const nextType = payload.type ?? existing.type;
+    const nextChoices = payload.choices;
+    validateQuestionPayload(
+      nextType,
+      nextType === 'MULTIPLE_CHOICE' ? (nextChoices ?? existing.choices) : undefined,
+    );
+
+    if (payload.points !== undefined) {
+      const { currentCount, currentPoints } = await getExamQuestionSummary(tx, examId);
+      assertExamQuestionLimits({
+        currentCount,
+        currentPoints,
+        deltaPoints: payload.points - toNumber(existing.points),
+      });
+    }
+
     if (nextType !== 'MULTIPLE_CHOICE' || nextChoices !== undefined) {
       await tx.choice.deleteMany({ where: { questionId } });
     }
 
-    return tx.question.update({
+    const updated = await tx.question.update({
       where: { id: questionId },
       data: {
         ...(payload.type !== undefined ? { type: payload.type } : {}),
@@ -257,19 +324,27 @@ export async function updateQuestion(teacherId, examId, questionId, payload) {
       },
       include: questionInclude,
     });
+
+    await recalculateExamTotals(examId, { tx });
+    return updated;
   });
 
-  await recalculateExamTotals(examId);
   return serializeQuestion(question);
 }
 
 export async function deleteQuestion(teacherId, examId, questionId) {
-  const exam = await getOwnedExam(teacherId, examId);
-  assertDraftExam(exam);
-  const result = await prisma.question.deleteMany({ where: { id: questionId, examId } });
-  if (result.count === 0) throw ApiError.notFound('ไม่พบข้อสอบข้อนี้');
+  await getOwnedExam(teacherId, examId);
 
-  await recalculateExamTotals(examId);
+  await prisma.$transaction(async (tx) => {
+    const locked = await lockExam(tx, examId);
+    assertDraftExam(locked);
+
+    const result = await tx.question.deleteMany({ where: { id: questionId, examId } });
+    if (result.count === 0) throw ApiError.notFound('ไม่พบข้อสอบข้อนี้');
+
+    await recalculateExamTotals(examId, { tx });
+  });
+
   return { id: questionId };
 }
 
@@ -304,18 +379,25 @@ export async function importQuestionsFromFile(
     throw ApiError.badRequest(`ไฟล์มีข้อผิดพลาด ${errors.length} แถว — ยังไม่นำเข้าข้อใดเลย`, errors);
   }
 
-  const currentTotals = toNumber(exam.totalsPoints);
   const incomingPoints = round2(questions.reduce((sum, question) => sum + question.points, 0));
 
   if (dryRun) {
+    const { currentCount, currentPoints } = await getExamQuestionSummary(prisma, examId);
+    assertExamQuestionLimits({
+      currentCount,
+      addCount: questions.length,
+      currentPoints,
+      deltaPoints: incomingPoints,
+    });
+
     return {
       examId,
       dryRun: true,
       imported: 0,
       wouldImport: questions.length,
       incomingPoints,
-      totalsPoints: currentTotals,
-      totalsPointsAfter: round2(currentTotals + incomingPoints),
+      totalsPoints: currentPoints,
+      totalsPointsAfter: round2(currentPoints + incomingPoints),
       preview: questions.map((question, index) => ({
         index: index + 1,
         type: question.type,
@@ -331,39 +413,55 @@ export async function importQuestionsFromFile(
     };
   }
 
-  // ต่อลำดับจากข้อสุดท้ายของชุดนี้
-  const last = await prisma.question.findFirst({
-    where: { examId },
-    orderBy: { order: 'desc' },
-    select: { order: true },
-  });
-  const startOrder = (last?.order ?? 0) + 1;
+  const { questionRows, totalsPoints } = await prisma.$transaction(async (tx) => {
+    const locked = await lockExam(tx, examId);
+    if (locked.status !== 'DRAFT') {
+      throw ApiError.conflict('นำเข้าข้อคำถามได้เฉพาะชุดข้อสอบสถานะ DRAFT — กรุณานำเข้าให้เสร็จก่อนเผยแพร่');
+    }
 
-  // เตรียม id/order เอง เพื่อ insert ทั้งชุดด้วย createMany (เดิม create ทีละข้อ)
-  const questionRows = questions.map((question, index) => ({
-    id: randomUUID(),
-    examId,
-    type: question.type,
-    prompt: question.prompt,
-    points: question.points,
-    order: startOrder + index,
-    referenceText: question.referenceText ?? null,
-    explanation: question.explanation ?? null,
-  }));
+    const { currentCount, currentPoints } = await getExamQuestionSummary(tx, examId);
+    assertExamQuestionLimits({
+      currentCount,
+      addCount: questions.length,
+      currentPoints,
+      deltaPoints: incomingPoints,
+    });
 
-  const choiceRows = questions.flatMap((question, index) =>
-    (question.choices ?? []).map((choice, choiceIndex) => ({
-      questionId: questionRows[index].id,
-      label: choice.label,
-      text: choice.text,
-      isCorrect: choice.isCorrect,
-      order: choice.order ?? choiceIndex,
-    })),
-  );
+    // ต่อลำดับจากข้อสุดท้ายของชุดนี้
+    const last = await tx.question.findFirst({
+      where: { examId },
+      orderBy: { order: 'desc' },
+      select: { order: true },
+    });
+    const startOrder = (last?.order ?? 0) + 1;
 
-  await prisma.$transaction(async (tx) => {
-    await tx.question.createMany({ data: questionRows });
+    // เตรียม id/order เอง เพื่อ insert ทั้งชุดด้วย createMany (เดิม create ทีละข้อ)
+    const rows = questions.map((question, index) => ({
+      id: randomUUID(),
+      examId,
+      type: question.type,
+      prompt: question.prompt,
+      points: question.points,
+      order: startOrder + index,
+      referenceText: question.referenceText ?? null,
+      explanation: question.explanation ?? null,
+    }));
+
+    const choiceRows = questions.flatMap((question, index) =>
+      (question.choices ?? []).map((choice, choiceIndex) => ({
+        questionId: rows[index].id,
+        label: choice.label,
+        text: choice.text,
+        isCorrect: choice.isCorrect,
+        order: choice.order ?? choiceIndex,
+      })),
+    );
+
+    await tx.question.createMany({ data: rows });
     if (choiceRows.length > 0) await tx.choice.createMany({ data: choiceRows });
+
+    const nextTotals = await recalculateExamTotals(examId, { tx });
+    return { questionRows: rows, totalsPoints: nextTotals };
   });
 
   const created = questionRows.map((row) => ({
@@ -374,39 +472,45 @@ export async function importQuestionsFromFile(
     order: row.order,
   }));
 
-  await recalculateExamTotals(examId);
-
-  const updated = await prisma.exam.findUnique({ where: { id: examId }, select: { totalsPoints: true } });
-
   return {
     examId,
     dryRun: false,
     imported: created.length,
     incomingPoints,
-    totalsPoints: toNumber(updated?.totalsPoints),
-    questions: created.map((question) => ({ ...question, points: toNumber(question.points) })),
+    totalsPoints: toNumber(totalsPoints),
+    questions: created,
   };
 }
 
 export async function reorderQuestions(teacherId, examId, items) {
-  const exam = await getOwnedExam(teacherId, examId);
-  assertDraftExam(exam);
+  await getOwnedExam(teacherId, examId);
 
   const ids = items.map((item) => item.id);
   if (new Set(ids).size !== ids.length) {
     throw ApiError.badRequest('มีรหัสข้อคำถามซ้ำกันในรายการจัดลำดับ');
   }
 
-  const owned = await prisma.question.findMany({ where: { examId, id: { in: ids } }, select: { id: true } });
-  if (owned.length !== ids.length) throw ApiError.badRequest('มีข้อสอบบางข้อที่ไม่ได้อยู่ในชุดนี้');
+  return prisma.$transaction(async (tx) => {
+    const locked = await lockExam(tx, examId);
+    assertDraftExam(locked);
 
-  await prisma.$transaction(
-    items.map((item) => prisma.question.update({ where: { id: item.id }, data: { order: item.order } })),
-  );
-  return prisma.question.findMany({
-    where: { examId },
-    orderBy: { order: 'asc' },
-    select: { id: true, order: true },
+    const owned = await tx.question.findMany({ where: { examId, id: { in: ids } }, select: { id: true } });
+    if (owned.length !== ids.length) throw ApiError.badRequest('มีข้อสอบบางข้อที่ไม่ได้อยู่ในชุดนี้');
+
+    await tx.$executeRaw`
+      UPDATE "questions" AS q
+      SET "order" = v."order",
+          "updatedAt" = (NOW() AT TIME ZONE 'UTC')
+      FROM jsonb_to_recordset(${JSON.stringify(items)}::jsonb) AS v(id uuid, "order" int)
+      WHERE q."id" = v."id"
+        AND q."examId" = ${examId}::uuid
+    `;
+
+    return tx.question.findMany({
+      where: { examId },
+      orderBy: { order: 'asc' },
+      select: { id: true, order: true },
+    });
   });
 }
 
@@ -422,17 +526,60 @@ export async function replaceCutoffs(teacherId, examId, cutoffs) {
     throw ApiError.badRequest('มีเกรดซ้ำกันในเกณฑ์ตัดเกรด');
   }
 
-  const rows = await prisma.$transaction(async (tx) => {
+  const minPercents = cutoffs.map((cutoff) => round2(cutoff.minPercent));
+  if (new Set(minPercents).size !== minPercents.length) {
+    throw ApiError.badRequest('มีค่า minPercent ซ้ำกันในเกณฑ์ตัดเกรด');
+  }
+
+  const { rows, updatedReleased } = await prisma.$transaction(async (tx) => {
+    await lockExam(tx, examId);
+
+    const lockedSubmissions = await tx.$queryRaw`
+      SELECT id, "studentId", status, grade
+      FROM "submissions"
+      WHERE "examId" = ${examId}::uuid
+        AND status IN ('SUBMITTED'::"SubmissionStatus", 'GRADED'::"SubmissionStatus", 'RELEASED'::"SubmissionStatus")
+      ORDER BY id ASC
+      FOR UPDATE
+    `;
+
+    const releasedBefore = new Map();
+    for (const sub of lockedSubmissions) {
+      if (sub.status === 'RELEASED') {
+        releasedBefore.set(sub.id, { studentId: sub.studentId, grade: sub.grade });
+      }
+    }
+
     await tx.gradeCutoff.deleteMany({ where: { examId } });
     await tx.gradeCutoff.createMany({
-      data: cutoffs.map((cutoff) => ({ examId, grade: cutoff.grade, minPercent: cutoff.minPercent })),
+      data: cutoffs.map((cutoff) => ({
+        examId,
+        grade: cutoff.grade,
+        minPercent: round2(cutoff.minPercent),
+      })),
     });
 
     // เกณฑ์เปลี่ยน → คะแนนเกรดของคนที่ตรวจแล้วต้องคิดใหม่ในทรานแซกชันเดียว
-    await recalculateExamSubmissions(examId, { tx });
+    const recalculated = await recalculateExamSubmissions(examId, { tx });
 
-    return tx.gradeCutoff.findMany({ where: { examId }, orderBy: { minPercent: 'desc' } });
+    const changedReleased = [];
+    for (const next of recalculated) {
+      const prev = releasedBefore.get(next.id);
+      if (prev && prev.grade !== next.grade) {
+        changedReleased.push({ submissionId: next.id, studentId: prev.studentId });
+      }
+    }
+
+    const nextCutoffs = await tx.gradeCutoff.findMany({ where: { examId }, orderBy: { minPercent: 'desc' } });
+    return { rows: nextCutoffs, updatedReleased: changedReleased };
   });
+
+  for (const item of updatedReleased) {
+    emitToUser(item.studentId, RealtimeEvent.RESULT_RELEASED, {
+      examId,
+      submissionId: item.submissionId,
+    });
+  }
 
   return rows.map(serializeCutoff);
 }
@@ -516,24 +663,30 @@ export async function getCutoffs(teacherId, examId) {
 // ---------------------------------------------------------------------------
 
 export async function publishExam(teacherId, examId) {
-  const exam = await getOwnedExam(teacherId, examId, {
-    _count: { select: { questions: true, assignments: true } },
+  await getOwnedExam(teacherId, examId);
+
+  const { published, wasAlreadyPublished } = await prisma.$transaction(async (tx) => {
+    const locked = await lockExam(tx, examId);
+    const questionCount = await tx.question.count({ where: { examId } });
+    const assignmentCount = await tx.examAssignment.count({ where: { examId } });
+    if (questionCount === 0) throw ApiError.badRequest('ยังไม่มีข้อสอบในชุดนี้');
+    if (assignmentCount === 0) throw ApiError.badRequest('ยังไม่ได้มอบหมายข้อสอบให้ห้องเรียนใดเลย');
+
+    // ยังไม่ตั้งเกณฑ์ตัดเกรด → ใส่ A–F มาตรฐานให้ก่อน
+    const cutoffCount = await tx.gradeCutoff.count({ where: { examId } });
+    if (cutoffCount === 0) {
+      await tx.gradeCutoff.createMany({
+        data: DEFAULT_CUTOFFS.map((cutoff) => ({ examId, ...cutoff })),
+        skipDuplicates: true,
+      });
+    }
+
+    const updated = await tx.exam.update({ where: { id: examId }, data: { status: 'PUBLISHED' } });
+    return { published: updated, wasAlreadyPublished: locked.status === 'PUBLISHED' };
   });
-  if (exam._count.questions === 0) throw ApiError.badRequest('ยังไม่มีข้อสอบในชุดนี้');
-  if (exam._count.assignments === 0) throw ApiError.badRequest('ยังไม่ได้มอบหมายข้อสอบให้ห้องเรียนใดเลย');
-
-  // ยังไม่ตั้งเกณฑ์ตัดเกรด → ใส่ A–F มาตรฐานให้ก่อน
-  const cutoffCount = await prisma.gradeCutoff.count({ where: { examId } });
-  if (cutoffCount === 0) {
-    await prisma.gradeCutoff.createMany({
-      data: DEFAULT_CUTOFFS.map((cutoff) => ({ examId, ...cutoff })),
-    });
-  }
-
-  const published = await prisma.exam.update({ where: { id: examId }, data: { status: 'PUBLISHED' } });
 
   // แจ้งนักเรียนที่อยู่ในห้องซึ่งถูกมอบหมาย (เฉพาะตอนเปิดสอบครั้งแรก)
-  if (exam.status !== 'PUBLISHED') {
+  if (!wasAlreadyPublished) {
     const assignments = await prisma.examAssignment.findMany({
       where: { examId },
       select: { classroom: { select: { enrollments: { select: { studentId: true } } } } },
@@ -549,7 +702,45 @@ export async function publishExam(teacherId, examId) {
 
 export async function closeExam(teacherId, examId) {
   await getOwnedExam(teacherId, examId);
-  const closed = await prisma.exam.update({ where: { id: examId }, data: { status: 'CLOSED' } });
+  const now = new Date();
+
+  const { closed, finalizedSubs } = await prisma.$transaction(
+    async (tx) => {
+      await lockExam(tx, examId);
+      const updated = await tx.exam.update({ where: { id: examId }, data: { status: 'CLOSED' } });
+
+      const inProgress = await tx.$queryRaw`
+      SELECT id, "studentId", status
+      FROM "submissions"
+      WHERE "examId" = ${examId}::uuid
+        AND status = 'IN_PROGRESS'::"SubmissionStatus"
+      ORDER BY id ASC
+      FOR UPDATE
+    `;
+
+      if (inProgress.length > 0) {
+        const questions = await tx.question.findMany({
+          where: { examId },
+          include: { choices: true },
+        });
+        for (const sub of inProgress) {
+          await finalizeSubmissionInTx(tx, { id: examId, questions }, sub, { submittedAt: now });
+        }
+      }
+
+      return { closed: updated, finalizedSubs: inProgress };
+    },
+    { timeout: 30_000 },
+  );
+
+  for (const sub of finalizedSubs) {
+    emitToUser(closed.teacherId, RealtimeEvent.SUBMISSION_SUBMITTED, {
+      examId: closed.id,
+      submissionId: sub.id,
+      studentId: sub.studentId,
+    });
+  }
+
   return serializeExam(closed);
 }
 

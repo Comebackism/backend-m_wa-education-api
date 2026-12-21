@@ -664,6 +664,12 @@ describe('recalculateExamSubmissions', () => {
     const results = await recalculateExamSubmissions(exam.id, { submissionIds: [startedA.id] });
     assert.equal(results.length, 1);
     assert.equal(results[0].id, startedA.id);
+    assert.equal(results[0].autoScore, 2);
+
+    // ใบของ b ไม่ถูกแก้ไขโดย submissionIds filter
+    const storedB = await prisma.submission.findUnique({ where: { id: startedB.id } });
+    assert.equal(storedB.status, 'GRADED');
+    assert.equal(Number(storedB.autoScore), 0);
   });
 
   it('submissionIds เป็นอาร์เรย์ว่าง → ไม่แตะใครเลย', async () => {
@@ -860,5 +866,71 @@ describe('recalculateExamTotals', () => {
 
     const stored = await prisma.exam.findUnique({ where: { id: exam.id } });
     assert.equal(Number(stored.totalsPoints), 0.3);
+  });
+});
+
+describe('finalizeExpiredSubmissions', () => {
+  it('ปิดเฉพาะใบที่ IN_PROGRESS และหมดเวลาแล้ว โดยไม่แตะใบที่ยังไม่หมดเวลาหรือ expiresAt = null', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const { exam, mc } = await createPublishedExam(teacher, classroom, { withText: false });
+
+    const expiredStudent = await createStudent({ fullName: 'หมดเวลา' });
+    const activeStudent = await createStudent({ fullName: 'ยังไม่หมดเวลา' });
+    const noLimitStudent = await createStudent({ fullName: 'ไม่จำกัดเวลา' });
+    const submittedStudent = await createStudent({ fullName: 'ส่งแล้ว' });
+
+    const past = new Date(Date.now() - 60_000);
+    const future = new Date(Date.now() + 60_000);
+
+    const expiredSub = await createSubmission(exam, expiredStudent, {
+      status: 'IN_PROGRESS',
+      expiresAt: past,
+    });
+    await prisma.answer.create({
+      data: { submissionId: expiredSub.id, questionId: mc.id, choiceId: mc.choices[0].id },
+    });
+
+    const activeSub = await createSubmission(exam, activeStudent, {
+      status: 'IN_PROGRESS',
+      expiresAt: future,
+    });
+    const noLimitSub = await createSubmission(exam, noLimitStudent, {
+      status: 'IN_PROGRESS',
+      expiresAt: null,
+    });
+    const submittedSub = await createSubmission(exam, submittedStudent, {
+      status: 'SUBMITTED',
+      submittedAt: past,
+      expiresAt: past,
+    });
+
+    const result = await gradingService.finalizeExpiredSubmissions(teacher, exam.id);
+    assert.equal(result.finalized, 1);
+    assert.deepEqual(result.submissionIds, [expiredSub.id]);
+
+    const storedExpired = await prisma.submission.findUnique({ where: { id: expiredSub.id } });
+    assert.equal(storedExpired.status, 'GRADED');
+    assert.equal(Number(storedExpired.totalScore), 2);
+    assert.ok(storedExpired.submittedAt instanceof Date);
+
+    assert.equal((await prisma.submission.findUnique({ where: { id: activeSub.id } })).status, 'IN_PROGRESS');
+    assert.equal(
+      (await prisma.submission.findUnique({ where: { id: noLimitSub.id } })).status,
+      'IN_PROGRESS',
+    );
+    assert.equal(
+      (await prisma.submission.findUnique({ where: { id: submittedSub.id } })).status,
+      'SUBMITTED',
+    );
+  });
+
+  it('ครูคนอื่นเรียก finalizeExpiredSubmissions → 403', async () => {
+    const { exam } = await setupSubmitted();
+    await expectApiError(
+      gradingService.finalizeExpiredSubmissions(await createTeacher(), exam.id),
+      403,
+      /ไม่ใช่ของคุณ/,
+    );
   });
 });

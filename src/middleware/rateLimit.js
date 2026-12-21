@@ -1,6 +1,8 @@
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { env, isProduction } from '../config/env.js';
 import { getClientIp } from '../lib/ipAllowlist.js';
+import { verifyAccessToken, verifyRefreshToken } from '../lib/jwt.js';
+import { extractBearerToken } from './auth.js';
 
 const jsonMessage = (message) => ({
   error: { code: 'TOO_MANY_REQUESTS', message },
@@ -12,7 +14,7 @@ const jsonMessage = (message) => ({
  */
 const PROD_GLOBAL_API_LIMIT = 600; // ครั้ง / 15 นาที
 const PROD_LOGIN_LIMIT = 10; // ครั้ง / 15 นาที
-const PROD_REGISTER_LIMIT = 20; // ครั้ง / 1 ชั่วโมง
+const PROD_REGISTER_LIMIT = 120; // ครั้ง / 1 ชั่วโมง (รองรับห้องเรียนสมัครพร้อมกันหลัง NAT)
 const PROD_CHANGE_PASSWORD_LIMIT = 10; // ครั้ง / 15 นาที
 const PROD_REFRESH_LIMIT = 30; // ครั้ง / 15 นาที
 const PROD_LOGOUT_LIMIT = 30; // ครั้ง / 15 นาที
@@ -45,6 +47,40 @@ export function userOrIpRateLimitKey(req) {
   return req?.user?.id ? `user:${req.user.id}` : rateLimitKey(req);
 }
 
+/**
+ * คีย์ของโควตาสำหรับ globalApiLimiter: ตรวจ access token ก่อนเข้าสู่ auth middleware
+ * เพื่อแยกโควตานักเรียนแต่ละคนหลัง NAT ห้องสอบเดียวกัน (fallback เป็น IP เมื่อไม่มี/token ผิด)
+ */
+export function bearerOrIpRateLimitKey(req) {
+  const token = extractBearerToken(req?.headers?.authorization);
+  if (token) {
+    try {
+      const payload = verifyAccessToken(token);
+      if (payload?.type === 'access' && typeof payload.sub === 'string' && payload.sub) {
+        return `user:${payload.sub}`;
+      }
+    } catch {}
+  }
+  return rateLimitKey(req);
+}
+
+/**
+ * คีย์ของโควตาสำหรับ refresh / logout: ผูกตาม sub ของ refresh token ก่อน
+ * เพื่อไม่ให้ทั้งห้องสอบหลัง NAT เดียวกันแชร์โควตาต่ออายุ/ออกจากระบบร่วมกัน
+ */
+export function refreshTokenOrIpRateLimitKey(req) {
+  const token = req?.body?.refreshToken;
+  if (typeof token === 'string' && token.trim() !== '') {
+    try {
+      const payload = verifyRefreshToken(token);
+      if (payload?.type === 'refresh' && typeof payload.sub === 'string' && payload.sub) {
+        return `user:${payload.sub}`;
+      }
+    } catch {}
+  }
+  return rateLimitKey(req);
+}
+
 /** ตัวเลือกที่ใช้ร่วมกันทุก limiter */
 const limiterOptions = {
   standardHeaders: 'draft-8',
@@ -74,7 +110,7 @@ function createLimiter({
 export const globalApiLimiter = createLimiter({
   windowMs: 15 * 60 * 1000,
   limit: isProduction ? PROD_GLOBAL_API_LIMIT : env.GLOBAL_RATE_LIMIT_MAX,
-  keyGenerator: rateLimitKey,
+  keyGenerator: bearerOrIpRateLimitKey,
   message: 'เรียกใช้งานระบบถี่เกินไป กรุณาลองใหม่ภายหลัง',
 });
 
@@ -105,6 +141,7 @@ export const changePasswordLimiter = createLimiter({
 export const refreshLimiter = createLimiter({
   windowMs: 15 * 60 * 1000,
   limit: PROD_REFRESH_LIMIT,
+  keyGenerator: refreshTokenOrIpRateLimitKey,
   message: 'ต่ออายุ session หลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
 });
 
@@ -112,6 +149,7 @@ export const refreshLimiter = createLimiter({
 export const logoutLimiter = createLimiter({
   windowMs: 15 * 60 * 1000,
   limit: PROD_LOGOUT_LIMIT,
+  keyGenerator: refreshTokenOrIpRateLimitKey,
   message: 'ออกจากระบบหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
 });
 

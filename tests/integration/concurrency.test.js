@@ -15,8 +15,10 @@ import {
   enroll,
 } from '../helpers/fixtures.js';
 import * as classroomService from '../../src/services/classroom.service.js';
+import * as examService from '../../src/services/exam.service.js';
 import * as gradingService from '../../src/services/grading.service.js';
 import * as submissionService from '../../src/services/submission.service.js';
+import { uniqueEmail } from '../helpers/fixtures.js';
 
 /**
  * เทสต์การทำงานพร้อมกัน (Concurrency / Race Conditions) ด้วย Promise.all
@@ -212,5 +214,88 @@ describe('concurrency (Promise.all)', () => {
       assert.equal(resetOutcome.reason?.statusCode, 403);
       assert.equal(stored.tokenVersion, 0);
     }
+  });
+
+  it('publishExam พร้อมกัน 2 ครั้ง → ไม่เกิด P2002 และสร้างเกณฑ์ตัดเกรดครบ 8 ระดับ', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const exam = await createExam(teacher, { status: 'DRAFT' });
+    await addTextQuestion(exam);
+    await assignClassroom(exam, classroom);
+
+    const [first, second] = await Promise.all([
+      examService.publishExam(teacher, exam.id),
+      examService.publishExam(teacher, exam.id),
+    ]);
+
+    assert.equal(first.status, 'PUBLISHED');
+    assert.equal(second.status, 'PUBLISHED');
+    assert.equal(await prisma.gradeCutoff.count({ where: { examId: exam.id } }), 8);
+  });
+
+  it('addQuestion ชนกับ publishExam พร้อมกัน → สถานะสอดคล้องกัน (ไม่มีคำถามหลุดหลัง publish)', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const exam = await createExam(teacher, { status: 'DRAFT' });
+    await addTextQuestion(exam, { points: 2, order: 1 });
+    await assignClassroom(exam, classroom);
+
+    const [addOutcome, pubOutcome] = await Promise.allSettled([
+      examService.addQuestion(teacher, exam.id, {
+        type: 'SHORT_ANSWER',
+        prompt: 'ข้อแทรก',
+        points: 3,
+      }),
+      examService.publishExam(teacher, exam.id),
+    ]);
+
+    assert.equal(pubOutcome.status, 'fulfilled');
+    const storedExam = await prisma.exam.findUnique({ where: { id: exam.id } });
+    assert.equal(storedExam.status, 'PUBLISHED');
+
+    const questionCount = await prisma.question.count({ where: { examId: exam.id } });
+    if (addOutcome.status === 'fulfilled') {
+      assert.equal(questionCount, 2);
+      assert.equal(Number(storedExam.totalsPoints), 5);
+    } else {
+      assert.equal(addOutcome.reason?.statusCode, 409);
+      assert.equal(questionCount, 1);
+      assert.equal(Number(storedExam.totalsPoints), 2);
+    }
+  });
+
+  it('addStudentToClassroom พร้อมกัน (คนใหม่ / คนเดิม) → สำเร็จ 1 และอีก 1 ได้ 409 Conflict', async () => {
+    const teacher = await createTeacher();
+    const classroom = await createClassroom(teacher);
+    const email = uniqueEmail('race-kid');
+
+    const newOutcomes = await Promise.allSettled([
+      classroomService.addStudentToClassroom(teacher, classroom.id, {
+        email,
+        fullName: 'นักเรียนแข่งกัน',
+      }),
+      classroomService.addStudentToClassroom(teacher, classroom.id, {
+        email,
+        fullName: 'นักเรียนแข่งกัน',
+      }),
+    ]);
+
+    assert.equal(newOutcomes.filter((o) => o.status === 'fulfilled').length, 1);
+    const rejectedNew = newOutcomes.filter((o) => o.status === 'rejected');
+    assert.equal(rejectedNew.length, 1);
+    assert.equal(rejectedNew[0].reason?.statusCode, 409);
+    assert.match(rejectedNew[0].reason?.message ?? '', /ไม่สามารถใช้อีเมลหรือรหัสนักเรียนนี้ได้/);
+
+    const existing = await createStudent({ createdById: teacher.id });
+    const existingOutcomes = await Promise.allSettled([
+      classroomService.addStudentToClassroom(teacher, classroom.id, { studentId: existing.id }),
+      classroomService.addStudentToClassroom(teacher, classroom.id, { studentId: existing.id }),
+    ]);
+
+    assert.equal(existingOutcomes.filter((o) => o.status === 'fulfilled').length, 1);
+    const rejectedExisting = existingOutcomes.filter((o) => o.status === 'rejected');
+    assert.equal(rejectedExisting.length, 1);
+    assert.equal(rejectedExisting[0].reason?.statusCode, 409);
+    assert.match(rejectedExisting[0].reason?.message ?? '', /นักเรียนคนนี้อยู่ในห้องเรียนนี้แล้ว/);
   });
 });

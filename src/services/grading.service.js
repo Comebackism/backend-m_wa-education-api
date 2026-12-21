@@ -8,6 +8,7 @@ import { toCsv } from '../lib/csv.js';
 import { emitToUser } from '../realtime/emit.js';
 import { RealtimeEvent } from '../realtime/events.js';
 import { parsePagination, runPaginated } from '../lib/pagination.js';
+import { finalizeSubmissionInTx } from './submission.service.js';
 
 const studentSelect = { select: { id: true, fullName: true, email: true, studentCode: true } };
 
@@ -239,6 +240,7 @@ export async function releaseExamResults(teacherId, examId) {
       FROM "submissions" AS s
       WHERE s."examId" = ${examId}::uuid
         AND s."status" IN ('SUBMITTED'::"SubmissionStatus", 'GRADED'::"SubmissionStatus")
+      ORDER BY s."id" ASC
       FOR UPDATE OF s
     `;
 
@@ -275,6 +277,57 @@ export async function releaseExamResults(teacherId, examId) {
       skipped > 0
         ? `ปล่อยผลแล้ว ${releasedCount} คน (ข้าม ${skipped} คนที่ยังตรวจไม่ครบ)`
         : `ปล่อยผลแล้ว ${releasedCount} คน`,
+  };
+}
+
+/**
+ * ปิดและส่งใบคำตอบที่หมดเวลาทำแล้ว (IN_PROGRESS และ expiresAt <= now) ของข้อสอบชุดนี้
+ * เพื่อให้นักเรียนที่ทำค้างจนหมดเวลาได้รับการตรวจปรนัยและเข้าคิวรอตรวจ
+ */
+export async function finalizeExpiredSubmissions(teacherId, examId) {
+  const exam = await getOwnedExam(teacherId, examId);
+  const now = new Date();
+
+  const finalized = await prisma.$transaction(
+    async (tx) => {
+      const expired = await tx.$queryRaw`
+      SELECT id, "studentId", status
+      FROM "submissions"
+      WHERE "examId" = ${examId}::uuid
+        AND status = 'IN_PROGRESS'::"SubmissionStatus"
+        AND "expiresAt" IS NOT NULL
+        AND "expiresAt" <= ${now}
+      ORDER BY id ASC
+      FOR UPDATE
+    `;
+
+      if (expired.length === 0) return [];
+
+      const questions = await tx.question.findMany({
+        where: { examId },
+        include: { choices: true },
+      });
+
+      for (const sub of expired) {
+        await finalizeSubmissionInTx(tx, { id: examId, questions }, sub, { submittedAt: now });
+      }
+
+      return expired;
+    },
+    { timeout: 30_000 },
+  );
+
+  for (const sub of finalized) {
+    emitToUser(exam.teacherId, RealtimeEvent.SUBMISSION_SUBMITTED, {
+      examId,
+      submissionId: sub.id,
+      studentId: sub.studentId,
+    });
+  }
+
+  return {
+    finalized: finalized.length,
+    submissionIds: finalized.map((sub) => sub.id),
   };
 }
 

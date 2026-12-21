@@ -6,8 +6,10 @@ import {
   MAX_BCRYPT_BYTES,
   MIN_PASSWORD_LENGTH,
   booleanQuery,
+  hasAtMostTwoDecimals,
   idParams,
   isWithinBcryptByteLimit,
+  maxTwoDecimals,
   optionalQueryString,
   paginationQuery,
   passwordSchema,
@@ -93,5 +95,25 @@ describe('paginationQuery & withPagination', () => {
     });
     const parsed = schema.parse({ q: '  quiz ', status: 'DRAFT', page: '3', limit: '10' });
     assert.deepEqual(parsed, { q: 'quiz', status: 'DRAFT', page: 3, limit: 10 });
+  });
+});
+
+describe('hasAtMostTwoDecimals & maxTwoDecimals', () => {
+  it('รับทศนิยมไม่เกิน 2 ตำแหน่ง และปฏิเสธ > 2 ตำแหน่งหรือค่าไม่ใช่ตัวเลขจำกัด', () => {
+    assert.equal(hasAtMostTwoDecimals(0), true);
+    assert.equal(hasAtMostTwoDecimals(10), true);
+    assert.equal(hasAtMostTwoDecimals(1.5), true);
+    assert.equal(hasAtMostTwoDecimals(99.99), true);
+    assert.equal(hasAtMostTwoDecimals(1.234), false);
+    assert.equal(hasAtMostTwoDecimals(0.001), false);
+    assert.equal(hasAtMostTwoDecimals(Number.NaN), false);
+    assert.equal(hasAtMostTwoDecimals(Number.POSITIVE_INFINITY), false);
+    assert.equal(hasAtMostTwoDecimals('1.23'), false);
+
+    const schema = maxTwoDecimals(z.coerce.number().min(0), 'เกิน 2 ตำแหน่ง');
+    assert.equal(schema.safeParse('12.34').success, true);
+    const invalid = schema.safeParse('12.345');
+    assert.equal(invalid.success, false);
+    assert.equal(invalid.error.issues[0].message, 'เกิน 2 ตำแหน่ง');
   });
 });

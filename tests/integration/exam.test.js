@@ -363,9 +363,115 @@ describe('ข้อคำถาม (addQuestion / update / delete / reorder)', (
       { id: b.id, order: 1 },
     ]);
     const ordered = await prisma.question.findMany({ where: { examId: exam.id }, orderBy: { order: 'asc' } });
+    assert.equal(ordered[1].id, a.id);
     assert.deepEqual(
       ordered.map((question) => question.id),
       [b.id, a.id],
+    );
+  });
+
+  it('บังคับเพดานจำนวนข้อสูงสุด (500 ข้อ) และคะแนนรวมสูงสุด (99999.99) ทั้ง addQuestion, updateQuestion, importQuestionsFromFile', async () => {
+    const teacher = await createTeacher();
+    const examMaxCount = await createExam(teacher, { title: 'เต็ม 500 ข้อ' });
+    await prisma.question.createMany({
+      data: Array.from({ length: examService.MAX_QUESTIONS_PER_EXAM }, (_, index) => ({
+        examId: examMaxCount.id,
+        type: 'SHORT_ANSWER',
+        prompt: `ข้อ ${index + 1}`,
+        points: 1,
+        order: index + 1,
+      })),
+    });
+
+    await expectApiError(
+      examService.addQuestion(teacher, examMaxCount.id, {
+        type: 'SHORT_ANSWER',
+        prompt: 'ข้อที่ 501',
+        points: 1,
+      }),
+      400,
+      /สูงสุด 500 ข้อ/,
+    );
+
+    const csvOne = Buffer.from(
+      toCsvRows([Q_HEADER, ['อัตนัย', 'ข้อเกิน', '1', '', '', '', '', '', '', '']], { bom: true }),
+      'utf8',
+    );
+    await expectApiError(
+      examService.importQuestionsFromFile(
+        teacher,
+        examMaxCount.id,
+        { buffer: csvOne, filename: 'over.csv' },
+        { dryRun: true },
+      ),
+      400,
+      /สูงสุด 500 ข้อ/,
+    );
+    await expectApiError(
+      examService.importQuestionsFromFile(
+        teacher,
+        examMaxCount.id,
+        { buffer: csvOne, filename: 'over.csv' },
+        { dryRun: false },
+      ),
+      400,
+      /สูงสุด 500 ข้อ/,
+    );
+
+    // ทดสอบเพดานคะแนนรวม 99999.99
+    const examMaxPoints = await createExam(teacher, { title: 'คะแนนใกล้เต็ม' });
+    await prisma.question.createMany({
+      data: Array.from({ length: 100 }, (_, index) => ({
+        examId: examMaxPoints.id,
+        type: 'SHORT_ANSWER',
+        prompt: `ข้อคะแนนสูง ${index + 1}`,
+        points: index < 99 ? 1000 : 990,
+        order: index + 1,
+      })),
+    });
+    const lastQuestion = await prisma.question.findFirst({
+      where: { examId: examMaxPoints.id, order: 100 },
+    });
+
+    await expectApiError(
+      examService.addQuestion(teacher, examMaxPoints.id, {
+        type: 'SHORT_ANSWER',
+        prompt: 'เกินเพดาน',
+        points: 10,
+      }),
+      400,
+      /ไม่เกิน 99999\.99/,
+    );
+
+    await expectApiError(
+      examService.updateQuestion(teacher, examMaxPoints.id, lastQuestion.id, { points: 1000 }),
+      400,
+      /ไม่เกิน 99999\.99/,
+    );
+
+    const csvPoints = Buffer.from(
+      toCsvRows([Q_HEADER, ['อัตนัย', 'เกินคะแนน', '10', '', '', '', '', '', '', '']], { bom: true }),
+      'utf8',
+    );
+    await expectApiError(
+      examService.importQuestionsFromFile(
+        teacher,
+        examMaxPoints.id,
+        { buffer: csvPoints, filename: 'pts.csv' },
+        { dryRun: true },
+      ),
+      400,
+      /ไม่เกิน 99999\.99/,
+    );
+    await expectApiError(
+      examService.importQuestionsFromFile(
+        teacher,
+        examMaxPoints.id,
+        { buffer: csvPoints, filename: 'pts.csv' },
+        { dryRun: false },
+      ),
+      400,
+      /ไม่เกิน 99999\.99/,
     );
   });
 });
@@ -577,6 +683,19 @@ describe('เกณฑ์ตัดเกรด (replaceCutoffs)', () => {
     );
   });
 
+  it('minPercent ซ้ำ → 400', async () => {
+    const teacher = await createTeacher();
+    const exam = await createExam(teacher);
+    await expectApiError(
+      examService.replaceCutoffs(teacher, exam.id, [
+        { grade: 'A', minPercent: 80 },
+        { grade: 'B', minPercent: 80 },
+      ]),
+      400,
+      /minPercent ซ้ำ/,
+    );
+  });
+
   it('เปลี่ยนเกณฑ์แล้วคิดทุกใบที่ส่งแล้ว (ข้าม IN_PROGRESS, คง RELEASED)', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
@@ -685,12 +804,42 @@ describe('publishExam / closeExam', () => {
     assert.equal(await prisma.gradeCutoff.count({ where: { examId: exam.id } }), 8);
   });
 
-  it('closeExam ตั้งสถานะ CLOSED', async () => {
+  it('closeExam ตั้งสถานะ CLOSED และ auto-finalize ใบคำตอบที่ IN_PROGRESS', async () => {
     const teacher = await createTeacher();
     const classroom = await createClassroom(teacher);
-    const { exam } = await createPublishedExam(teacher, classroom);
+    const { exam, mc } = await createPublishedExam(teacher, classroom, { withText: false });
+
+    const student1 = await createStudent({ fullName: 'ยังทำค้าง' });
+    const student2 = await createStudent({ fullName: 'ส่งแล้ว' });
+    await enroll(student1, classroom);
+    await enroll(student2, classroom);
+
+    const subInProgress = await createSubmission(exam, student1, { status: 'IN_PROGRESS' });
+    await prisma.answer.create({
+      data: {
+        submissionId: subInProgress.id,
+        questionId: mc.id,
+        choiceId: mc.choices[0].id,
+      },
+    });
+    const pastSubmittedAt = new Date('2025-01-01T00:00:00.000Z');
+    const subSubmitted = await createSubmission(exam, student2, {
+      status: 'SUBMITTED',
+      submittedAt: pastSubmittedAt,
+    });
+
     const closed = await examService.closeExam(teacher, exam.id);
     assert.equal(closed.status, 'CLOSED');
+
+    const stored1 = await prisma.submission.findUnique({ where: { id: subInProgress.id } });
+    assert.equal(stored1.status, 'GRADED');
+    assert.ok(stored1.submittedAt instanceof Date);
+    assert.equal(Number(stored1.autoScore), 2);
+    assert.equal(Number(stored1.totalScore), 2);
+
+    const stored2 = await prisma.submission.findUnique({ where: { id: subSubmitted.id } });
+    assert.equal(stored2.status, 'SUBMITTED');
+    assert.equal(stored2.submittedAt.getTime(), pastSubmittedAt.getTime());
   });
 });
 
