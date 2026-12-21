@@ -118,8 +118,8 @@ try {
   check('client → server: ping ได้ ack pong', pong?.pong === true);
 
   // --- 4) exam:published ---
-  const classroomId = (await api('GET', '/api/classrooms', { token: teacher.accessToken })).data.classrooms[0]
-    .id;
+  const classrooms = (await api('GET', '/api/classrooms', { token: teacher.accessToken })).data.classrooms;
+  const classroomId = (classrooms.find((room) => room.joinCode === 'MATH41') ?? classrooms[0]).id;
   const newExam = (
     await api('POST', '/api/exams', {
       token: teacher.accessToken,

@@ -296,6 +296,8 @@ export async function getStudentSubmission(studentId, submissionId, { clientIp }
   const submission = await getOwnStudentSubmission(studentId, submissionId, {
     answers: { select: { questionId: true, choiceId: true, textAnswer: true } },
   });
-  await getExamForStudent(submission.examId, studentId, undefined, { clientIp });
+  if (submission.status === 'IN_PROGRESS') {
+    await getExamForStudent(submission.examId, studentId, undefined, { clientIp });
+  }
   return serializeStudentSubmission(submission);
 }

@@ -12,6 +12,7 @@ import {
   enroll,
 } from '../helpers/fixtures.js';
 import { expectApiError } from '../helpers/api-error.js';
+import * as examService from '../../src/services/exam.service.js';
 import * as submissionService from '../../src/services/submission.service.js';
 
 /** เทสต์การทำข้อสอบจริง: เริ่ม / บันทึกคำตอบ / ส่ง / ล็อกหลังส่ง / หมดเวลา */
@@ -411,5 +412,43 @@ describe('getStudentSubmission', () => {
       submissionService.getStudentSubmission((await createStudent()).id, submission.id),
       403,
     );
+  });
+
+  it('IN_PROGRESS บนข้อสอบที่ตั้ง allowedIpRanges → IP นอกรายการได้ 403 และ IP ในรายการได้ข้อมูลปกติ', async () => {
+    const { student, exam } = await setup();
+    const submission = await submissionService.startSubmission(exam.id, student.id);
+    await prisma.exam.update({ where: { id: exam.id }, data: { allowedIpRanges: ['203.0.113.0/24'] } });
+
+    await expectApiError(
+      submissionService.getStudentSubmission(student.id, submission.id, { clientIp: '198.51.100.10' }),
+      403,
+      /จำกัด IP/,
+    );
+
+    const result = await submissionService.getStudentSubmission(student.id, submission.id, {
+      clientIp: '203.0.113.25',
+    });
+    assert.equal(result.id, submission.id);
+    assert.equal(result.status, 'IN_PROGRESS');
+  });
+
+  it('หลังส่งแล้วแม้ข้อสอบถูกปิดและเรียกจาก IP นอกรายการ → ยังดูใบของตัวเองได้โดยไม่รั่วคะแนน', async () => {
+    const { teacher, student, exam, mc } = await setup();
+    const submission = await submissionService.startSubmission(exam.id, student.id);
+    await submissionService.saveAnswers(submission.id, student.id, [
+      { questionId: mc.id, choiceId: mc.choices[0].id },
+    ]);
+    await submissionService.submitSubmission(submission.id, student.id);
+
+    await prisma.exam.update({ where: { id: exam.id }, data: { allowedIpRanges: ['203.0.113.0/24'] } });
+    await examService.closeExam(teacher.id, exam.id);
+
+    const result = await submissionService.getStudentSubmission(student.id, submission.id, {
+      clientIp: '198.51.100.10',
+    });
+    assert.equal(result.status, 'SUBMITTED');
+    assert.equal('totalScore' in result, false);
+    assert.equal(result.answers.length, 2);
+    assert.ok(result.answers.every((answer) => !('isCorrect' in answer)));
   });
 });

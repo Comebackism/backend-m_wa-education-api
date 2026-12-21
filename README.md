@@ -275,7 +275,7 @@ User ─┬─ role TEACHER → เป็นเจ้าของ Course / Class
   - ถ้าส่งไปแล้ว → `409` "คุณส่งข้อสอบชุดนี้แล้ว"
   - ถ้ามี `timeLimitMinutes` ระบบตั้ง `expiresAt = now + timeLimitMinutes`
   - ถ้าข้อสอบตั้ง `allowedIpRanges` ไว้ และ IP ของเครื่องที่เรียก **ไม่อยู่ในรายการ** → `403` "เครื่องนี้ไม่ได้รับอนุญาต…(จำกัด IP)"
-    - ตรวจเฉพาะตอน **เข้าทำ** (ดึงรายละเอียดข้อสอบ + เริ่มทำ) เท่านั้น — ถ้าเริ่มทำไปแล้วแล้วเน็ตเปลี่ยน ยังบันทึก/ส่งคำตอบได้ ไม่เสียคำตอบ
+    - ตรวจทุกจุดระหว่างทำและส่งข้อสอบ: ดึงรายละเอียดข้อสอบ, เริ่มทำ, ดูใบขณะ `IN_PROGRESS`, บันทึกคำตอบ และส่งข้อสอบ — หลังส่งแล้วดูสถานะ/ผลของตัวเองได้โดยไม่ติด IP
 - เลือกโหมดแสดงผล `SINGLE_PAGE` / `PAGINATED` ได้ (ค่าเริ่มต้น = `exam.defaultDisplayMode`)
 - บันทึกคำตอบ: `PUT /api/my/submissions/:submissionId/answers` (bulk 1–200 รายการ)
   - บันทึกได้เฉพาะตอน `IN_PROGRESS` และยังไม่หมดเวลา — ไม่งั้น `409`
@@ -287,8 +287,7 @@ User ─┬─ role TEACHER → เป็นเจ้าของ Course / Class
   - ปรนัยตรวจอัตโนมัติทันที, อัตนัยยัง `isCorrect = null` (รอครูตรวจ)
   - ตั้งสถานะ `SUBMITTED` + `submittedAt` และคำนวณคะแนน แล้วแจ้งครูเจ้าของข้อสอบ
   - **response ไม่มีคะแนน/เกรด** จนกว่าครูจะปล่อยผล (`RELEASED`)
-  - ใบที่เริ่มทำไว้แล้ว **ยัง submit ได้แม้หมดเวลาหรือข้อสอบถูกปิด** (กันนักเรียนเสียคำตอบ)
-    แต่การบันทึกเพิ่ม/เริ่มใหม่จะถูกบล็อกตามเวลาและสถานะปกติ
+  - ใบที่เริ่มทำไว้แล้ว **ยัง submit ได้แม้หมดเวลา** ตราบใดที่ข้อสอบยัง `PUBLISHED` (กันนักเรียนเสียคำตอบ; การบันทึกเพิ่ม/เริ่มใหม่ถูกบล็อกตามเวลา) — หากครูสั่งปิดสอบด้วย `closeExam` ระบบจะปิดส่งใบ `IN_PROGRESS` ที่ค้างอยู่ให้อัตโนมัติ
 
 ### 4) การตรวจและตัดเกรด
 
@@ -1121,8 +1120,8 @@ VITE_API_BASE_URL=https://<tunnel-host>/api
 
 - **นักเรียนทำข้อสอบได้ 1 ครั้งต่อชุด** (unique `examId + studentId`) — ถ้าต้องการเก็บประวัติหลายครั้งต้องแก้สคีมา
 - ยังไม่มี endpoint ให้ **แก้ไข/ลบ refresh token หลายอุปกรณ์** หรือ revoke ทั้งหมดพร้อมกัน
-- **pagination** รองรับแบบ optional (`?page=&limit=`) ใน list endpoints หลักทั้งหมด (ค่าเริ่มต้นไม่ส่ง = คืนทั้งหมดเพื่อคงสัญญาเดิม; ดู `src/validators/common.js` และ `tests/integration/pagination.test.js`)
-- การปล่อยผลทั้งชุดยังเป็น loop ต่อใบ (ถ้าข้อมูลเยอะมากอาจพิจารณา batch)
+- **pagination** รองรับแบบ optional (`?page=&limit=`) ใน list endpoints หลักทั้งหมด (หากไม่ส่ง `?page`/`?limit` จะจำกัดสูงสุด 500 รายการตาม `UNPAGINATED_MAX_ROWS = 500`; ดู `src/lib/pagination.js`, `src/validators/common.js` และ `tests/integration/pagination.test.js`)
+- การปล่อยผลทั้งชุด (`releaseExamResults`) อัปเดตแบบ bulk query ใน transaction เดียว (ไม่ใช่ loop ต่อใบ)
 - Realtime แบบ multi-instance ต้องเพิ่ม adapter กลาง เช่น `@socket.io/redis-adapter`
   (ห้อง `user:<id>` จะไม่ข้าม process กันเอง)
 - **มีชุดเทสต์ unit + integration + Playwright API (`npm run test:api`) แล้ว** และ CI บังคับ quality gate
@@ -1131,7 +1130,7 @@ VITE_API_BASE_URL=https://<tunnel-host>/api
 - **นำเข้าไฟล์** รองรับเฉพาะ `.csv` และ `.xlsx` (ยังไม่รองรับ `.xls` แบบเก่า) และสูงสุด 5 MB / 500 แถวต่อครั้ง
 - **นำเข้ารายชื่อนักเรียน** ใช้ `POST /api/classrooms/:classroomId/students/import` (multipart ฟิลด์ `file`) — ตรวจทุกแถวก่อนแบบ all-or-nothing; คนที่มีบัญชีอยู่แล้วจะถูกผูกเข้าห้องให้
 - ยังไม่มี **คลังข้อคำถาม (Question Bank)** แยกจากชุดข้อสอบ (สคีมาผูก `Question` เข้ากับ `Exam` เสมอ)
-- **IP restriction** ตรวจเฉพาะตอน "เข้าทำ" (ดึงข้อสอบ/เริ่มทำ) ไม่ได้ตรวจทุกคำขอ และอ้าง `req.ip` ตาม `TRUST_PROXY` — ถ้ารันหลัง reverse proxy/Cloudflare Tunnel ให้ตั้ง `TRUST_PROXY` ให้ถูก (ดู [เชื่อมผ่าน Cloudflare Tunnel](#-เชื่อมผ่าน-cloudflare-tunnel))
+- **IP restriction** ตรวจทุกจุดระหว่างทำและส่งข้อสอบ (ดึงรายละเอียดข้อสอบ, เริ่มทำ, ดูใบขณะ `IN_PROGRESS`, บันทึกคำตอบ และส่งข้อสอบ; หลังส่งแล้วดูสถานะ/ผลของตัวเองได้โดยไม่ติด IP) และอ้าง `req.ip` ตาม `TRUST_PROXY` — ถ้ารันหลัง reverse proxy/Cloudflare Tunnel ให้ตั้ง `TRUST_PROXY` ให้ถูก (ดู [เชื่อมผ่าน Cloudflare Tunnel](#-เชื่อมผ่าน-cloudflare-tunnel))
 
 ---
 

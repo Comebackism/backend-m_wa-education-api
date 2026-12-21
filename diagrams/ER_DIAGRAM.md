@@ -42,6 +42,8 @@ erDiagram
         enum role "TEACHER, STUDENT, or ADMIN"
         string student_code UK "Optional student ID"
         boolean is_active "Account status"
+        int token_version "JWT token version for invalidation"
+        uuid created_by_id "Creator user ID (nullable)"
         timestamp created_at "Created timestamp"
         timestamp updated_at "Updated timestamp"
     }
@@ -186,6 +188,8 @@ erDiagram
 - **role** (`ENUM('TEACHER', 'STUDENT', 'ADMIN')`, NOT NULL): บทบาทของผู้ใช้งาน (`ADMIN` เข้าได้ทั้งฝั่งครูและนักเรียน)
 - **student_code** (`VARCHAR(50)`, UNIQUE, NULLABLE): รหัสนักเรียน (กำหนดโดยครู หรือระบุตอนสมัคร)
 - **is_active** (`BOOLEAN`, DEFAULT `true`): สถานะการเปิดใช้งานบัญชี
+- **token_version** (`INTEGER`, DEFAULT `0`, NOT NULL): เลขเวอร์ชันสำหรับเพิกถอน access token เดิมเมื่อผู้ใช้เปลี่ยนรหัสผ่านหรือถูกปิดบัญชี
+- **created_by_id** (`UUID`, NULLABLE, INDEXED): ไอดีของผู้ดูแล/ครูที่สร้างบัญชีผู้ใช้นี้ (NULL หากสมัครด้วยตนเอง)
 
 ### 2.2 ตาราง `courses` & `classrooms` & `enrollments` (รายวิชาและห้องเรียน)
 - **courses**: รายวิชาหลักที่ครูเป็นผู้สอน (เช่น รหัส MATH-M4 วิชาคณิตศาสตร์ ม.4)

@@ -830,7 +830,8 @@ export async function listStudentExams(studentId, { page, limit } = {}) {
         availableTo: assignment.availableTo,
       })),
       mySubmission,
-      canStart: (!raw || raw.status === 'IN_PROGRESS') && hasOpenWindow,
+      canStart:
+        (!raw || (raw.status === 'IN_PROGRESS' && (!raw.expiresAt || now <= raw.expiresAt))) && hasOpenWindow,
     };
   });
 

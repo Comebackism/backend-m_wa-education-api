@@ -889,6 +889,51 @@ describe('ฝั่งนักเรียน (listStudentExams / getStudentExa
     assert.equal('totalScore' in row.mySubmission, false);
   });
 
+  it('IN_PROGRESS ที่หมดเวลาแล้ว → canStart = false', async () => {
+    const { exam, student } = await setup();
+    await prisma.submission.create({
+      data: {
+        examId: exam.id,
+        studentId: student.id,
+        status: 'IN_PROGRESS',
+        expiresAt: new Date(Date.now() - 60_000),
+      },
+    });
+    const [row] = (await examService.listStudentExams(student.id)).items;
+    assert.equal(row.canStart, false);
+    assert.equal(row.mySubmission.status, 'IN_PROGRESS');
+  });
+
+  it('IN_PROGRESS ที่ยังไม่หมดเวลา → canStart = true', async () => {
+    const { exam, student } = await setup();
+    await prisma.submission.create({
+      data: {
+        examId: exam.id,
+        studentId: student.id,
+        status: 'IN_PROGRESS',
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const [row] = (await examService.listStudentExams(student.id)).items;
+    assert.equal(row.canStart, true);
+    assert.equal(row.mySubmission.status, 'IN_PROGRESS');
+  });
+
+  it('IN_PROGRESS ที่ไม่จำกัดเวลา (expiresAt = null) → canStart = true', async () => {
+    const { exam, student } = await setup();
+    await prisma.submission.create({
+      data: {
+        examId: exam.id,
+        studentId: student.id,
+        status: 'IN_PROGRESS',
+        expiresAt: null,
+      },
+    });
+    const [row] = (await examService.listStudentExams(student.id)).items;
+    assert.equal(row.canStart, true);
+    assert.equal(row.mySubmission.status, 'IN_PROGRESS');
+  });
+
   it('หลังปล่อยผล โชว์คะแนนและเกรด', async () => {
     const { exam, student } = await setup();
     await prisma.submission.create({
