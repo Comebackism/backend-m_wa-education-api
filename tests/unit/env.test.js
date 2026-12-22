@@ -192,6 +192,30 @@ describe('env validation ตอนบูต (subprocess)', () => {
     );
     assert.equal(proxyOnly.code, 0, proxyOnly.stderr);
     assert.deepEqual(JSON.parse(proxyOnly.stdout.trim()), { trustProxy: true, trustCloudflare: false });
+
+    const cfWithoutProxy = await runEnvSubprocess(
+      { NODE_ENV: 'production', TRUST_PROXY: 'false', TRUST_CLOUDFLARE: 'true' },
+      "import * as e from './src/config/env.js'; console.log(JSON.stringify({ trustProxy: e.trustProxy, trustProxyEnabled: e.trustProxyEnabled, trustCloudflare: e.trustCloudflare }));",
+    );
+    assert.equal(cfWithoutProxy.code, 0, cfWithoutProxy.stderr);
+    assert.deepEqual(JSON.parse(cfWithoutProxy.stdout.trim()), {
+      trustProxy: false,
+      trustProxyEnabled: false,
+      trustCloudflare: false,
+    });
+  });
+
+  it('HOST env รองรับค่าที่ระบุ และปฏิเสธค่าว่าง', async () => {
+    const withHost = await runEnvSubprocess(
+      { HOST: ' 127.0.0.1 ' },
+      "import * as e from './src/config/env.js'; console.log(JSON.stringify({ host: e.env.HOST }));",
+    );
+    assert.equal(withHost.code, 0, withHost.stderr);
+    assert.deepEqual(JSON.parse(withHost.stdout.trim()), { host: '127.0.0.1' });
+
+    const blankHost = await runEnvSubprocess({ HOST: '   ' });
+    assert.equal(blankHost.code, 1);
+    assert.match(blankHost.stderr, /HOST/);
   });
 
   it('production ปฏิเสธ secret อ่อน/สั้น, BCRYPT_ROUNDS < 10 และ CORS_ORIGIN=*', async () => {

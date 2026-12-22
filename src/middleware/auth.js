@@ -9,11 +9,31 @@ export function extractBearerToken(header) {
   return match ? match[1] : null;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** ตรวจว่า refresh session ยังไม่ถูกเพิกถอนและยังไม่หมดอายุ */
+export async function isRefreshSessionActive(userId, sessionId) {
+  if (typeof sessionId !== 'string' || !UUID_PATTERN.test(sessionId)) return false;
+  const session = await prisma.refreshToken.findFirst({
+    where: {
+      id: sessionId,
+      userId,
+      revokedAt: null,
+      expiresAt: { gt: new Date() },
+    },
+    select: { id: true },
+  });
+  return Boolean(session);
+}
+
 /**
  * แนบ req.user จาก access token (Authorization: Bearer <token>)
- * รองรับการส่ง `findUser` เพื่อทดสอบแบบไม่ต่อ DB
+ * รองรับการส่ง `findUser` / `isSessionActive` เพื่อทดสอบแบบไม่ต่อ DB
  */
-export function createAuthenticate({ findUser = (id) => prisma.user.findUnique({ where: { id } }) } = {}) {
+export function createAuthenticate({
+  findUser = (id) => prisma.user.findUnique({ where: { id } }),
+  isSessionActive = isRefreshSessionActive,
+} = {}) {
   return async function authenticate(req, res, next) {
     const token = extractBearerToken(req.headers.authorization);
 
@@ -38,6 +58,12 @@ export function createAuthenticate({ findUser = (id) => prisma.user.findUnique({
     }
     if ((payload.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
       throw ApiError.unauthorized('เซสชันหมดอายุแล้ว กรุณาเข้าสู่ระบบใหม่');
+    }
+    if (payload.sid) {
+      const active = await isSessionActive(user.id, payload.sid);
+      if (!active) {
+        throw ApiError.unauthorized('เซสชันถูกยกเลิกแล้ว กรุณาเข้าสู่ระบบใหม่');
+      }
     }
 
     req.user = user;

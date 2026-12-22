@@ -12,6 +12,7 @@ import {
 } from '../helpers/fixtures.js';
 import { expectApiError } from '../helpers/api-error.js';
 import * as authService from '../../src/services/auth.service.js';
+import { isRefreshSessionActive } from '../../src/middleware/auth.js';
 import { hashToken, signRefreshToken, verifyAccessToken, verifyRefreshToken } from '../../src/lib/jwt.js';
 import { verifyPassword } from '../../src/lib/password.js';
 
@@ -294,22 +295,63 @@ describe('changePassword', () => {
   });
 });
 
-describe('logout', () => {
-  it('เพิกถอน refresh token และไม่ throw เมื่อไม่มี token', async () => {
+describe('logout & logoutAll', () => {
+  it('logout เพิกถอนเฉพาะ session นั้น (isRefreshSessionActive เป็น false) โดย session อื่นยังใช้งานได้', async () => {
     const teacher = await createTeacher();
-    const { tokens } = await authService.login(
+    const s1 = await authService.login(
+      { email: teacher.email, password: DEFAULT_PASSWORD, role: 'TEACHER' },
+      agent,
+    );
+    const s2 = await authService.login(
       { email: teacher.email, password: DEFAULT_PASSWORD, role: 'TEACHER' },
       agent,
     );
 
-    await authService.logout(tokens.refreshToken);
+    const p1 = verifyAccessToken(s1.tokens.accessToken);
+    const p2 = verifyAccessToken(s2.tokens.accessToken);
+    assert.ok(p1.sid);
+    assert.ok(p2.sid);
+    assert.notEqual(p1.sid, p2.sid);
+
+    assert.equal(await isRefreshSessionActive(teacher.id, p1.sid), true);
+    assert.equal(await isRefreshSessionActive(teacher.id, p2.sid), true);
+
+    await authService.logout(s1.tokens.refreshToken);
     const stored = await prisma.refreshToken.findUnique({
-      where: { tokenHash: hashToken(tokens.refreshToken) },
+      where: { tokenHash: hashToken(s1.tokens.refreshToken) },
     });
     assert.ok(stored.revokedAt instanceof Date);
 
+    assert.equal(await isRefreshSessionActive(teacher.id, p1.sid), false);
+    assert.equal(await isRefreshSessionActive(teacher.id, p2.sid), true);
+
+    // เรียกซ้ำ / ไม่มี token / token ปลอม ไม่ throw
+    await authService.logout(s1.tokens.refreshToken);
     await authService.logout(null);
     await authService.logout('not-a-real-token');
+  });
+
+  it('logoutAll เพิกถอนทุก session และเพิ่ม tokenVersion', async () => {
+    const teacher = await createTeacher();
+    const s1 = await authService.login(
+      { email: teacher.email, password: DEFAULT_PASSWORD, role: 'TEACHER' },
+      agent,
+    );
+    const s2 = await authService.login(
+      { email: teacher.email, password: DEFAULT_PASSWORD, role: 'TEACHER' },
+      agent,
+    );
+
+    const p1 = verifyAccessToken(s1.tokens.accessToken);
+    const p2 = verifyAccessToken(s2.tokens.accessToken);
+
+    await authService.logoutAll(teacher.id);
+
+    const updated = await prisma.user.findUnique({ where: { id: teacher.id } });
+    assert.equal(updated.tokenVersion, 1);
+    assert.equal(await isRefreshSessionActive(teacher.id, p1.sid), false);
+    assert.equal(await isRefreshSessionActive(teacher.id, p2.sid), false);
+    assert.equal(await prisma.refreshToken.count({ where: { userId: teacher.id, revokedAt: null } }), 0);
   });
 });
 

@@ -36,4 +36,5 @@ export const RealtimeClientEvent = {
  */
 export const Room = {
   user: (userId) => `user:${userId}`,
+  session: (userId, sessionId) => `session:${userId}:${sessionId}`,
 };

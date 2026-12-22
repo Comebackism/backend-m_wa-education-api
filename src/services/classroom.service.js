@@ -55,20 +55,30 @@ function resolveTemporaryPassword(payload) {
   return payload.password ?? randomPassword();
 }
 
-/** ตรวจว่านักเรียนคนนี้อยู่ในความดูแลของครูคนนี้หรือไม่ (ADMIN / ผู้สร้าง / อยู่ในห้องของครู) */
+/** ตรวจว่านักเรียนคนนี้อยู่ในความดูแลของครูคนนี้หรือไม่ (ADMIN / อยู่ในห้องของครู / ผู้สร้างที่ยังไม่ถูกย้ายไปห้องครูอื่น) */
 async function isStudentManagedByTeacher(client, teacherId, student) {
   if (isAdminActor(teacherId)) return true;
   if (!student || student.role !== 'STUDENT') return false;
-  if (student.createdById === actorId(teacherId)) return true;
 
-  const enrollment = await client.enrollment.findFirst({
+  const ownedEnrollment = await client.enrollment.findFirst({
     where: {
       studentId: student.id,
       classroom: { teacherId: actorId(teacherId) },
     },
     select: { id: true },
   });
-  return Boolean(enrollment);
+  if (ownedEnrollment) return true;
+
+  if (student.createdById !== actorId(teacherId)) return false;
+
+  const otherTeacherEnrollment = await client.enrollment.findFirst({
+    where: {
+      studentId: student.id,
+      classroom: { teacherId: { not: actorId(teacherId) } },
+    },
+    select: { id: true },
+  });
+  return !otherTeacherEnrollment;
 }
 
 /** นักเรียนต้องอยู่ในห้องเรียนของครูคนนี้เท่านั้น (ADMIN เข้าถึงได้ทุกคน) */
@@ -363,8 +373,7 @@ async function resolveStudentImportPlan(client, teacherId, classroomId, students
     ...(!admin
       ? {
           enrollments: {
-            where: { classroom: { teacherId: teacherScopeId } },
-            select: { classroomId: true },
+            select: { classroom: { select: { teacherId: true } } },
           },
         }
       : {}),
@@ -378,9 +387,14 @@ async function resolveStudentImportPlan(client, teacherId, classroomId, students
   const emailMap = new Map(usersByEmail.map((user) => [user.email, user]));
   const codeMap = new Map(usersByCode.map((user) => [user.studentCode, user]));
 
-  const canManage = (user) =>
-    admin ||
-    (user.role === 'STUDENT' && (user.createdById === teacherScopeId || (user.enrollments?.length ?? 0) > 0));
+  const canManage = (user) => {
+    if (admin) return true;
+    if (user.role !== 'STUDENT') return false;
+    const enrollments = user.enrollments ?? [];
+    if (enrollments.some((e) => e.classroom.teacherId === teacherScopeId)) return true;
+    if (user.createdById !== teacherScopeId) return false;
+    return !enrollments.some((e) => e.classroom.teacherId !== teacherScopeId);
+  };
 
   const dbErrors = [];
   const plan = [];

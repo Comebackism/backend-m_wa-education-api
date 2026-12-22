@@ -9,6 +9,27 @@ import docsRoutes from './routes/docs.routes.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
 import { globalApiLimiter } from './middleware/rateLimit.js';
 
+export function stripQueryFromUrl(url) {
+  if (typeof url !== 'string') return '';
+  const qIndex = url.indexOf('?');
+  return qIndex === -1 ? url : url.slice(0, qIndex);
+}
+
+morgan.token('url-no-query', (req) => stripQueryFromUrl(req.originalUrl || req.url));
+morgan.token(
+  'referrer-no-query',
+  (req) => stripQueryFromUrl(req.headers.referer || req.headers.referrer || '') || undefined,
+);
+
+const PROD_MORGAN_FORMAT =
+  ':remote-addr - :remote-user [:date[clf]] ":method :url-no-query HTTP/:http-version" :status :res[content-length] ":referrer-no-query" ":user-agent"';
+
+function noStoreHeaders(_req, res, next) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  next();
+}
+
 export function createApp({ checkDb = () => prisma.$queryRaw`SELECT 1` } = {}) {
   const app = express();
 
@@ -24,7 +45,7 @@ export function createApp({ checkDb = () => prisma.$queryRaw`SELECT 1` } = {}) {
   app.use(express.urlencoded({ extended: false }));
 
   if (env.NODE_ENV !== 'test') {
-    app.use(morgan(isProduction ? 'combined' : 'dev'));
+    app.use(morgan(isProduction ? PROD_MORGAN_FORMAT : 'dev'));
   }
 
   app.get('/health', async (req, res) => {
@@ -44,7 +65,7 @@ export function createApp({ checkDb = () => prisma.$queryRaw`SELECT 1` } = {}) {
     });
   });
 
-  app.use('/api', globalApiLimiter, apiRoutes);
+  app.use('/api', noStoreHeaders, globalApiLimiter, apiRoutes);
 
   // Swagger UI + OpenAPI spec (ปิดได้ด้วย DOCS_ENABLED=false)
   if (docsEnabled) {

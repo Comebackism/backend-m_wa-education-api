@@ -6,7 +6,12 @@ import { io as ioClient } from 'socket.io-client';
 
 import { env } from '../../src/config/env.js';
 import { signAccessToken, signRefreshToken } from '../../src/lib/jwt.js';
-import { disconnectUserSockets, emitToUser, emitToUsers } from '../../src/realtime/emit.js';
+import {
+  disconnectSessionSockets,
+  disconnectUserSockets,
+  emitToUser,
+  emitToUsers,
+} from '../../src/realtime/emit.js';
 import { RealtimeClientEvent, RealtimeEvent, Room } from '../../src/realtime/events.js';
 import { closeRealtime, getIO, initRealtime, isRealtimeReady } from '../../src/realtime/index.js';
 
@@ -31,9 +36,12 @@ describe('emit (ยังไม่ init io)', () => {
     assert.equal(emitToUsers(undefined, 'x'), 0);
   });
 
-  it('disconnectUserSockets ยังไม่ init io → คืน 0', () => {
+  it('disconnectUserSockets และ disconnectSessionSockets ยังไม่ init io → คืน 0', () => {
     assert.equal(disconnectUserSockets('user-1'), 0);
     assert.equal(disconnectUserSockets(null), 0);
+    assert.equal(disconnectSessionSockets('user-1', 'sess-1'), 0);
+    assert.equal(disconnectSessionSockets('user-1', null), 0);
+    assert.equal(disconnectSessionSockets(null, 'sess-1'), 0);
   });
 });
 
@@ -48,8 +56,9 @@ describe('events / rooms', () => {
     assert.equal(RealtimeClientEvent.PING, 'ping');
   });
 
-  it('room ต่อผู้ใช้หนึ่งคน', () => {
+  it('room ต่อผู้ใช้และต่อ session', () => {
     assert.equal(Room.user('abc'), 'user:abc');
+    assert.equal(Room.session('abc', 'sess-1'), 'session:abc:sess-1');
   });
 });
 
@@ -104,6 +113,10 @@ describe('realtime auth & session re-verification (mock findUser)', () => {
     server = createServer();
     initRealtime(server, {
       findUser: async (id) => (id === userState.id ? { ...userState } : null),
+      isSessionActive: async (_uid, sid) => {
+        if (sid === 'sess-throw') throw new Error('db down');
+        return sid !== 'sess-revoked';
+      },
       maxConnectionsPerUser: 2,
       maxEventsPerWindow: 3,
       eventWindowMs: 200,
@@ -264,5 +277,65 @@ describe('realtime auth & session re-verification (mock findUser)', () => {
     }
     await disconnected;
     s1.close();
+  });
+
+  it('disconnectSessionSockets ตัดเฉพาะ session เป้าหมาย และปฏิเสธเมื่อ isSessionActive คืน false หรือ throw', async () => {
+    userState.isActive = true;
+    userState.tokenVersion = 0;
+
+    const errSpy = mock.method(console, 'error', () => {});
+    try {
+      const revokedSocket = ioClient(baseUrl, {
+        auth: { token: signAccessToken(userState, { sid: 'sess-revoked' }) },
+        transports: ['websocket'],
+        reconnection: false,
+        forceNew: true,
+      });
+      const revokedErr = await expectConnectError(revokedSocket);
+      assert.match(revokedErr.message, /UNAUTHORIZED/);
+      revokedSocket.close();
+
+      const errorSocket = ioClient(baseUrl, {
+        auth: { token: signAccessToken(userState, { sid: 'sess-throw' }) },
+        transports: ['websocket'],
+        reconnection: false,
+        forceNew: true,
+      });
+      const internalErr = await expectConnectError(errorSocket);
+      assert.match(internalErr.message, /INTERNAL/);
+      errorSocket.close();
+
+      const s1 = ioClient(baseUrl, {
+        auth: { token: signAccessToken(userState, { sid: 'sess-1' }) },
+        transports: ['websocket'],
+        reconnection: false,
+        forceNew: true,
+      });
+      await onceEvent(s1, RealtimeEvent.CONNECTED);
+
+      const s2 = ioClient(baseUrl, {
+        auth: { token: signAccessToken(userState, { sid: 'sess-2' }) },
+        transports: ['websocket'],
+        reconnection: false,
+        forceNew: true,
+      });
+      await onceEvent(s2, RealtimeEvent.CONNECTED);
+
+      const s1Disconnected = onceEvent(s1, 'disconnect');
+      assert.equal(disconnectSessionSockets(userState.id, 'sess-1'), 1);
+      await s1Disconnected;
+      assert.equal(disconnectSessionSockets(userState.id, 'sess-1'), 0);
+
+      // s2 ยังต่ออยู่และ ping ได้
+      const pongPromise = onceEvent(s2, RealtimeEvent.PONG);
+      s2.emit(RealtimeClientEvent.PING);
+      const pong = await pongPromise;
+      assert.equal(pong.pong, true);
+
+      s1.close();
+      s2.close();
+    } finally {
+      errSpy.mock.restore();
+    }
   });
 });

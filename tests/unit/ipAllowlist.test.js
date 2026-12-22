@@ -7,6 +7,7 @@ import {
   formatIp,
   getClientIp,
   isIpAllowed,
+  isTrustedProxyPeer,
   normalizeIp,
   normalizeIpRules,
   parseIpRule,
@@ -295,5 +296,82 @@ describe('getClientIp', () => {
       '127.0.0.1',
     );
     assert.equal(getClientIp({ ip: '127.0.0.1' }, { trustProxy: true }), '127.0.0.1');
+  });
+
+  it('proxyTrust ที่ไม่ตรงกับ socket.remoteAddress → เมิน CF-Connecting-IP (กันปลอม IP)', () => {
+    assert.equal(
+      getClientIp(
+        {
+          ip: '198.51.100.50',
+          socket: { remoteAddress: '198.51.100.50' },
+          headers: { 'cf-connecting-ip': '203.0.113.9' },
+        },
+        { trustProxy: true, proxyTrust: 'loopback' },
+      ),
+      '198.51.100.50',
+    );
+    assert.equal(
+      getClientIp(
+        {
+          ip: '127.0.0.1',
+          socket: { remoteAddress: '127.0.0.1' },
+          headers: { 'cf-connecting-ip': '203.0.113.9' },
+        },
+        { trustProxy: true, proxyTrust: 'loopback' },
+      ),
+      '203.0.113.9',
+    );
+    assert.equal(
+      getClientIp(
+        {
+          ip: '127.0.0.1',
+          socket: { remoteAddress: '127.0.0.1' },
+          headers: { 'cf-connecting-ip': '203.0.113.9' },
+        },
+        { trustProxy: true, proxyTrust: false },
+      ),
+      '127.0.0.1',
+    );
+  });
+});
+
+describe('isTrustedProxyPeer', () => {
+  it('รองรับ boolean, number และค่าที่ปิดอยู่', () => {
+    assert.equal(isTrustedProxyPeer('127.0.0.1', false), false);
+    assert.equal(isTrustedProxyPeer('127.0.0.1', 0), false);
+    assert.equal(isTrustedProxyPeer('127.0.0.1', null), false);
+    assert.equal(isTrustedProxyPeer('127.0.0.1', undefined), false);
+    assert.equal(isTrustedProxyPeer('198.51.100.1', true), true);
+    assert.equal(isTrustedProxyPeer('198.51.100.1', 1), true);
+    assert.equal(isTrustedProxyPeer('198.51.100.1', -1), false);
+    assert.equal(isTrustedProxyPeer('127.0.0.1', {}), false);
+  });
+
+  it('รองรับ named ranges (loopback, linklocal, uniquelocal) และรายการ CIDR', () => {
+    assert.equal(isTrustedProxyPeer('127.0.0.1', 'loopback'), true);
+    assert.equal(isTrustedProxyPeer('::1', 'loopback'), true);
+    assert.equal(isTrustedProxyPeer('::ffff:127.0.0.1', 'loopback'), true);
+    assert.equal(isTrustedProxyPeer('203.0.113.5', 'loopback'), false);
+
+    assert.equal(isTrustedProxyPeer('169.254.1.10', 'linklocal'), true);
+    assert.equal(isTrustedProxyPeer('fe80::1', 'linklocal'), true);
+    assert.equal(isTrustedProxyPeer('127.0.0.1', 'linklocal'), false);
+
+    assert.equal(isTrustedProxyPeer('10.1.2.3', 'uniquelocal'), true);
+    assert.equal(isTrustedProxyPeer('172.16.5.4', 'uniquelocal'), true);
+    assert.equal(isTrustedProxyPeer('192.168.10.20', 'uniquelocal'), true);
+    assert.equal(isTrustedProxyPeer('fc00::1', 'uniquelocal'), true);
+    assert.equal(isTrustedProxyPeer('8.8.8.8', 'uniquelocal'), false);
+
+    assert.equal(isTrustedProxyPeer('198.51.100.42', 'loopback, 198.51.100.0/24'), true);
+    assert.equal(isTrustedProxyPeer('203.0.113.1', 'loopback, 198.51.100.0/24'), false);
+  });
+
+  it('fail-closed เมื่อ remoteAddress ว่าง/ผิดรูปแบบ หรือรายการ trustProxy ว่าง', () => {
+    assert.equal(isTrustedProxyPeer('', 'loopback'), false);
+    assert.equal(isTrustedProxyPeer(null, 'loopback'), false);
+    assert.equal(isTrustedProxyPeer('not-an-ip', 'loopback'), false);
+    assert.equal(isTrustedProxyPeer('127.0.0.1', ''), false);
+    assert.equal(isTrustedProxyPeer('127.0.0.1', ' , , '), false);
   });
 });

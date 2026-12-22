@@ -4,7 +4,9 @@ import { validate } from '../middleware/validate.js';
 import { authenticate } from '../middleware/auth.js';
 import {
   loginLimiter,
+  loginAccountLimiter,
   registerLimiter,
+  registerJoinCodeLimiter,
   changePasswordLimiter,
   refreshLimiter,
   logoutLimiter,
@@ -74,6 +76,7 @@ router.post(
 router.post(
   '/student/register',
   registerLimiter,
+  registerJoinCodeLimiter,
   validate({ body: studentRegisterSchema }),
   async (req, res) => {
     const result = await authService.registerStudent(req.body, userAgentOf(req));
@@ -82,10 +85,16 @@ router.post(
 );
 
 // เข้าสู่ระบบ — แยกช่องทางตามบทบาท (ส่ง role มาด้วยเสมอ)
-router.post('/login', loginLimiter, validate({ body: loginSchema }), async (req, res) => {
-  const result = await authService.login(req.body, userAgentOf(req));
-  respondWithTokens(res, result);
-});
+router.post(
+  '/login',
+  loginLimiter,
+  loginAccountLimiter,
+  validate({ body: loginSchema }),
+  async (req, res) => {
+    const result = await authService.login(req.body, userAgentOf(req));
+    respondWithTokens(res, result);
+  },
+);
 
 // ต่ออายุ token (refresh token ถูก rotate ทุกครั้ง)
 router.post('/refresh', refreshLimiter, validate({ body: refreshSchema }), async (req, res) => {
@@ -93,9 +102,15 @@ router.post('/refresh', refreshLimiter, validate({ body: refreshSchema }), async
   respondWithTokens(res, result);
 });
 
-// ออกจากระบบ — เพิกถอน refresh token
+// ออกจากระบบ — เพิกถอน refresh token พร้อมตัดสิทธิ์ session นั้นทันที
 router.post('/logout', logoutLimiter, validate({ body: refreshSchema }), async (req, res) => {
   await authService.logout(req.body.refreshToken);
+  res.status(204).end();
+});
+
+// ออกจากระบบทุกอุปกรณ์ — เพิกถอนทุก session และตัด Socket.IO ทั้งหมดของบัญชี
+router.post('/logout-all', authenticate, logoutLimiter, async (req, res) => {
+  await authService.logoutAll(req.user.id);
   res.status(204).end();
 });
 

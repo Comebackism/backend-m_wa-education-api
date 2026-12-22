@@ -78,16 +78,66 @@ test.describe('การยืนยันตัวตน', () => {
     expect(reuse.status()).toBe(401);
   });
 
-  test('ออกจากระบบแล้ว refresh token ใช้ต่อไม่ได้', async ({ request }) => {
+  test('ออกจากระบบแล้ว refresh token และ access token ของ session นั้นใช้ต่อไม่ได้ (session อื่นยังใช้ได้)', async ({
+    request,
+  }) => {
+    const email = 'logout@test.local';
     const register = await request.post('/api/auth/teacher/register', {
-      data: { email: 'logout@test.local', password: PASSWORD, fullName: 'ครูออก' },
+      data: { email, password: PASSWORD, fullName: 'ครูออก' },
     });
-    const { refreshToken } = await register.json();
+    const { accessToken: access1, refreshToken: refresh1 } = await register.json();
 
-    expect((await request.post('/api/auth/logout', { data: { refreshToken } })).status()).toBe(204);
+    const login2 = await request.post('/api/auth/login', {
+      data: { email, password: PASSWORD, role: 'TEACHER' },
+    });
+    expect(login2.status()).toBe(200);
+    const { accessToken: access2 } = await login2.json();
 
-    const afterLogout = await request.post('/api/auth/refresh', { data: { refreshToken } });
+    expect((await request.post('/api/auth/logout', { data: { refreshToken: refresh1 } })).status()).toBe(204);
+
+    const me1 = await request.get('/api/auth/me', { headers: { Authorization: `Bearer ${access1}` } });
+    expect(me1.status()).toBe(401);
+
+    const me2 = await request.get('/api/auth/me', { headers: { Authorization: `Bearer ${access2}` } });
+    expect(me2.status()).toBe(200);
+
+    const afterLogout = await request.post('/api/auth/refresh', { data: { refreshToken: refresh1 } });
     expect(afterLogout.status()).toBe(401);
+  });
+
+  test('POST /api/auth/logout-all เพิกถอนทุก session และตัด access token ทุกเครื่องทันที', async ({ request }) => {
+    const email = 'logout-all@test.local';
+    const register = await request.post('/api/auth/teacher/register', {
+      data: { email, password: PASSWORD, fullName: 'ครูออกทุกเครื่อง' },
+    });
+    const { accessToken: access1, refreshToken: refresh1 } = await register.json();
+
+    const login2 = await request.post('/api/auth/login', {
+      data: { email, password: PASSWORD, role: 'TEACHER' },
+    });
+    expect(login2.status()).toBe(200);
+    const { accessToken: access2, refreshToken: refresh2 } = await login2.json();
+
+    const unauth = await request.post('/api/auth/logout-all');
+    expect(unauth.status()).toBe(401);
+
+    const outAll = await request.post('/api/auth/logout-all', {
+      headers: { Authorization: `Bearer ${access1}` },
+    });
+    expect(outAll.status()).toBe(204);
+
+    expect(
+      (await request.get('/api/auth/me', { headers: { Authorization: `Bearer ${access1}` } })).status(),
+    ).toBe(401);
+    expect(
+      (await request.get('/api/auth/me', { headers: { Authorization: `Bearer ${access2}` } })).status(),
+    ).toBe(401);
+    expect((await request.post('/api/auth/refresh', { data: { refreshToken: refresh1 } })).status()).toBe(
+      401,
+    );
+    expect((await request.post('/api/auth/refresh', { data: { refreshToken: refresh2 } })).status()).toBe(
+      401,
+    );
   });
 
   test('ล็อกอินผิดรูปแบบ (อีเมลไม่ถูกต้อง) → 400', async ({ request }) => {

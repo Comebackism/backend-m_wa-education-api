@@ -29,6 +29,10 @@ describe('access token', () => {
 
     const versioned = verifyAccessToken(signAccessToken({ ...user, tokenVersion: 3 }));
     assert.equal(versioned.tokenVersion, 3);
+    assert.equal(versioned.sid, undefined);
+
+    const bound = verifyAccessToken(signAccessToken(user, { sid: 'sess-123' }));
+    assert.equal(bound.sid, 'sess-123');
   });
 
   it('ปฏิเสธ algorithm อื่นที่ไม่ใช่ HS256 (เช่น HS384)', () => {

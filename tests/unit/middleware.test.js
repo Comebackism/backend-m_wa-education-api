@@ -10,6 +10,7 @@ import { query, validate } from '../../src/middleware/validate.js';
 import {
   createAuthenticate,
   extractBearerToken,
+  isRefreshSessionActive,
   requireRole,
   studentOnly,
   teacherOnly,
@@ -17,7 +18,7 @@ import {
 import { errorHandler, notFoundHandler } from '../../src/middleware/error.js';
 import { ApiError } from '../../src/lib/errors.js';
 import { signAccessToken, signRefreshToken } from '../../src/lib/jwt.js';
-import { createApp } from '../../src/app.js';
+import { createApp, stripQueryFromUrl } from '../../src/app.js';
 import { createShutdown, registerProcessHandlers } from '../../src/server.js';
 
 /** เทสต์ middleware ที่ไม่ต้องใช้ DB: validate / auth / requireRole / error handler / production app / shutdown */
@@ -304,18 +305,63 @@ describe('extractBearerToken & authenticate', () => {
     assert.equal(req.tokenPayload.sub, 'u1');
     assert.equal(next.mock.callCount(), 1);
   });
+
+  it('authenticate ตรวจ isSessionActive เมื่อ token มี sid', async () => {
+    const user = { id: 'u1', role: 'TEACHER', email: 't@x.com', isActive: true };
+    const activeToken = signAccessToken(user, { sid: 'sess-active' });
+    const revokedToken = signAccessToken(user, { sid: 'sess-revoked' });
+
+    const auth = createAuthenticate({
+      findUser: async () => user,
+      isSessionActive: async (_uid, sid) => sid === 'sess-active',
+    });
+
+    const req = { headers: { authorization: `Bearer ${activeToken}` } };
+    const next = mock.fn();
+    await auth(req, makeRes(), next);
+    assert.equal(next.mock.callCount(), 1);
+
+    await assert.rejects(
+      () => auth({ headers: { authorization: `Bearer ${revokedToken}` } }, makeRes(), mock.fn()),
+      (e) => e.statusCode === 401 && /เซสชันถูกยกเลิก/.test(e.message),
+    );
+  });
+
+  it('isRefreshSessionActive คืน false ทันทีเมื่อ sessionId ไม่ใช่ UUID (ไม่โยน error)', async () => {
+    assert.equal(await isRefreshSessionActive('00000000-0000-0000-0000-000000000001', 'not-a-uuid'), false);
+    assert.equal(await isRefreshSessionActive('00000000-0000-0000-0000-000000000001', null), false);
+    assert.equal(await isRefreshSessionActive('00000000-0000-0000-0000-000000000001', ''), false);
+  });
+});
+
+describe('stripQueryFromUrl', () => {
+  it('ตัด query string ออกจาก URL และคืนค่าเดิมเมื่อไม่มี ?', () => {
+    assert.equal(stripQueryFromUrl('/api/auth/me?email=a@b.com&token=xyz'), '/api/auth/me');
+    assert.equal(stripQueryFromUrl('/api/auth/me'), '/api/auth/me');
+    assert.equal(stripQueryFromUrl(null), '');
+  });
 });
 
 describe('NODE_ENV=production app & errorHandler', () => {
-  it('ซ่อน error message/stack, ปิด docs, ปิด x-powered-by และไม่ส่ง Access-Control-Allow-Credentials', async () => {
+  it('ซ่อน error message/stack, ปิด docs, ปิด x-powered-by, ตั้ง no-store และตัด query PII จาก morgan', async () => {
     const script = `
       import { createApp } from './src/app.js';
       import { errorHandler } from './src/middleware/error.js';
+      const loggedLines = [];
+      const origWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (chunk, encoding, cb) => {
+        const text = typeof chunk === 'string' ? chunk : chunk.toString();
+        if (!text.startsWith('RESULT:')) loggedLines.push(text);
+        return origWrite(chunk, encoding, cb);
+      };
       const app = createApp({ checkDb: async () => 1 });
       const server = app.listen(0);
       await new Promise((r) => server.once('listening', r));
       const base = 'http://127.0.0.1:' + server.address().port;
       const health = await fetch(base + '/health', { headers: { Origin: 'https://app.example.com' } });
+      const apiRes = await fetch(base + '/api?secretEmail=pii@example.com&token=topsecret', {
+        headers: { Referer: 'https://app.example.com/reset?token=refsecret&email=ref@example.com' },
+      });
       const docs = await fetch(base + '/api/docs/openapi.json');
       let boomStatus = 0;
       let boomBody = null;
@@ -331,11 +377,14 @@ describe('NODE_ENV=production app & errorHandler', () => {
         poweredBy: health.headers.get('x-powered-by'),
         allowOrigin: health.headers.get('access-control-allow-origin'),
         allowCreds: health.headers.get('access-control-allow-credentials'),
+        cacheControl: apiRes.headers.get('cache-control'),
+        pragma: apiRes.headers.get('pragma'),
         docsStatus: docs.status,
         boomStatus,
         boomBody,
+        loggedText: loggedLines.join(''),
       };
-      console.log('RESULT:' + JSON.stringify(result));
+      origWrite('RESULT:' + JSON.stringify(result) + '\\n');
       await new Promise((r) => server.close(r));
     `;
 
@@ -378,11 +427,19 @@ describe('NODE_ENV=production app & errorHandler', () => {
     assert.equal(data.poweredBy, null);
     assert.equal(data.allowOrigin, 'https://app.example.com');
     assert.equal(data.allowCreds, null);
+    assert.equal(data.cacheControl, 'no-store');
+    assert.equal(data.pragma, 'no-cache');
     assert.equal(data.docsStatus, 404);
     assert.equal(data.boomStatus, 500);
     assert.equal(data.boomBody.error.code, 'INTERNAL_ERROR');
     assert.equal(data.boomBody.error.stack, undefined);
     assert.doesNotMatch(data.boomBody.error.message, /secret-db-detail/);
+    assert.match(data.loggedText, /"GET \/api HTTP\//);
+    assert.doesNotMatch(data.loggedText, /pii@example\.com/);
+    assert.doesNotMatch(data.loggedText, /topsecret/);
+    assert.match(data.loggedText, /"https:\/\/app\.example\.com\/reset"/);
+    assert.doesNotMatch(data.loggedText, /refsecret/);
+    assert.doesNotMatch(data.loggedText, /ref@example\.com/);
   });
 });
 

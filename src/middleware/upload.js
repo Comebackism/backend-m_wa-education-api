@@ -10,7 +10,17 @@ import { ApiError } from '../lib/errors.js';
  */
 
 export const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_IMPORT_FIELD_BYTES = 8 * 1024;
 export const ALLOWED_IMPORT_EXTENSIONS = ['.csv', '.xlsx'];
+
+const MULTER_ERROR_MESSAGES = {
+  LIMIT_FILE_SIZE: () => `ไฟล์ใหญ่เกิน ${MAX_IMPORT_FILE_BYTES / 1024 / 1024} MB`,
+  LIMIT_UNEXPECTED_FILE: (error, field) => `ไม่รู้จักฟิลด์ไฟล์ "${error.field}" — ใช้ฟิลด์ชื่อ "${field}"`,
+  LIMIT_FIELD_COUNT: () => 'ไม่อนุญาตให้ส่งฟิลด์ข้อความเพิ่มเติมในคำขออัปโหลดไฟล์',
+  LIMIT_PART_COUNT: () => 'จำนวนส่วนข้อมูลในคำขออัปโหลดไฟล์เกินกำหนด',
+  LIMIT_FIELD_VALUE: () => 'ขนาดข้อมูลฟิลด์ในคำขออัปโหลดไฟล์ใหญ่เกินกำหนด',
+  LIMIT_FILE_COUNT: () => 'อัปโหลดได้ครั้งละ 1 ไฟล์เท่านั้น',
+};
 
 /** ตรวจ magic bytes ของไฟล์ .xlsx (ต้องเป็นไฟล์ ZIP ที่ขึ้นต้นด้วย PK\x03\x04 / \x05\x06 / \x07\x08) */
 function isZipMagicBytes(buffer) {
@@ -60,7 +70,14 @@ function validateUploadedFileContent(file) {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_IMPORT_FILE_BYTES, files: 1 },
+  limits: {
+    fileSize: MAX_IMPORT_FILE_BYTES,
+    files: 1,
+    fields: 0,
+    fieldSize: MAX_IMPORT_FIELD_BYTES,
+    parts: 2,
+    headerPairs: 50,
+  },
   fileFilter(req, file, callback) {
     const ext = extname(file.originalname ?? '').toLowerCase();
     if (!ALLOWED_IMPORT_EXTENSIONS.includes(ext)) {
@@ -87,15 +104,9 @@ export function uploadSingleFile(field = 'file') {
         return;
       }
       if (error instanceof multer.MulterError) {
-        if (error.code === 'LIMIT_FILE_SIZE') {
-          next(ApiError.badRequest(`ไฟล์ใหญ่เกิน ${MAX_IMPORT_FILE_BYTES / 1024 / 1024} MB`));
-          return;
-        }
-        if (error.code === 'LIMIT_UNEXPECTED_FILE') {
-          next(ApiError.badRequest(`ไม่รู้จักฟิลด์ไฟล์ "${error.field}" — ใช้ฟิลด์ชื่อ "${field}"`));
-          return;
-        }
-        next(ApiError.badRequest(`อัปโหลดไฟล์ไม่สำเร็จ: ${error.message}`));
+        const formatter = MULTER_ERROR_MESSAGES[error.code];
+        const message = formatter ? formatter(error, field) : `อัปโหลดไฟล์ไม่สำเร็จ: ${error.message}`;
+        next(ApiError.badRequest(message));
         return;
       }
       next(error);

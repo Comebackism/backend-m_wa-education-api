@@ -208,9 +208,19 @@ export const openApiDocument = {
       post: {
         tags: ['Auth'],
         summary: 'ออกจากระบบ (เพิกถอน refresh token)',
+        description: 'เพิกถอน refresh token พร้อมตัดสิทธิ์ access token และ Socket.IO ของ session นั้นทันที',
         security: [],
         requestBody: body(ref('RefreshInput')),
         responses: { ...noContent('เพิกถอนเรียบร้อย'), ...pick(400, 429, 500) },
+      },
+    },
+    '/api/auth/logout-all': {
+      post: {
+        tags: ['Auth'],
+        summary: 'ออกจากระบบทุกอุปกรณ์ (เพิกถอนทุก session)',
+        description:
+          'เพิกถอน refresh token ทั้งหมดของบัญชี เพิ่ม `tokenVersion` เพื่อตัดสิทธิ์ access token ทุกเครื่อง และตัดการเชื่อมต่อ Socket.IO ทั้งหมดทันที',
+        responses: { ...noContent('เพิกถอนทุก session เรียบร้อย'), ...pick(401, 429, 500) },
       },
     },
     '/api/auth/me': {

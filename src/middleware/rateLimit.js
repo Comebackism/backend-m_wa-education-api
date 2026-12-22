@@ -14,6 +14,7 @@ const jsonMessage = (message) => ({
  */
 const PROD_GLOBAL_API_LIMIT = 600; // ครั้ง / 15 นาที
 const PROD_LOGIN_LIMIT = 10; // ครั้ง / 15 นาที
+const PROD_LOGIN_ACCOUNT_LIMIT = 20; // ครั้ง / 15 นาที (กัน distributed brute-force หลาย IP ต่อบัญชีเดียว)
 const PROD_REGISTER_LIMIT = 120; // ครั้ง / 1 ชั่วโมง (รองรับห้องเรียนสมัครพร้อมกันหลัง NAT)
 const PROD_CHANGE_PASSWORD_LIMIT = 10; // ครั้ง / 15 นาที
 const PROD_REFRESH_LIMIT = 30; // ครั้ง / 15 นาที
@@ -64,11 +65,38 @@ export function bearerOrIpRateLimitKey(req) {
   return rateLimitKey(req);
 }
 
+function normalizedEmailFromBody(req) {
+  return typeof req?.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+}
+
+function hasJoinCodeInBody(req) {
+  return typeof req?.body?.joinCode === 'string' && req.body.joinCode.trim() !== '';
+}
+
 /**
- * คีย์ของโควตาสำหรับ refresh / logout: ผูกตาม sub ของ refresh token ก่อน
+ * คีย์ของโควตา login รายเครื่อง+บัญชี: แยกตาม (IP, email)
+ * เพื่อไม่ให้ทั้งห้องเรียนหลัง NAT เดียวกันล็อกกันเองเมื่อมีคนพิมพ์รหัสผ่านผิด
+ */
+export function loginRateLimitKey(req) {
+  const email = normalizedEmailFromBody(req);
+  return email ? `${rateLimitKey(req)}:${email}` : rateLimitKey(req);
+}
+
+/**
+ * คีย์ของโควตา login รายบัญชี: นับรวมทุก IP ที่ยิงเข้าอีเมลเดียวกัน
+ * เพื่อกัน distributed brute-force (credential stuffing)
+ */
+export function loginAccountRateLimitKey(req) {
+  return `account:${normalizedEmailFromBody(req)}`;
+}
+
+/**
+ * คีย์ของโควตาสำหรับ refresh / logout / logout-all:
+ * ผูกตาม req.user.id (กรณี logout-all) หรือ sub ของ refresh token ก่อน
  * เพื่อไม่ให้ทั้งห้องสอบหลัง NAT เดียวกันแชร์โควตาต่ออายุ/ออกจากระบบร่วมกัน
  */
 export function refreshTokenOrIpRateLimitKey(req) {
+  if (req?.user?.id) return `user:${req.user.id}`;
   const token = req?.body?.refreshToken;
   if (typeof token === 'string' && token.trim() !== '') {
     try {
@@ -95,6 +123,7 @@ function createLimiter({
   message,
   keyGenerator = rateLimitKey,
   skipSuccessfulRequests = false,
+  skip = skipWhenDisabled,
 }) {
   return rateLimit({
     ...limiterOptions,
@@ -102,6 +131,7 @@ function createLimiter({
     limit,
     keyGenerator,
     skipSuccessfulRequests,
+    skip,
     message: jsonMessage(message),
   });
 }
@@ -114,12 +144,23 @@ export const globalApiLimiter = createLimiter({
   message: 'เรียกใช้งานระบบถี่เกินไป กรุณาลองใหม่ภายหลัง',
 });
 
-/** กัน brute-force ที่ endpoint login (นับเฉพาะคำขอที่ล็อกอินไม่สำเร็จ) */
+/** กัน brute-force ที่ endpoint login รายเครื่อง+บัญชี (นับเฉพาะคำขอที่ล็อกอินไม่สำเร็จ) */
 export const loginLimiter = createLimiter({
   windowMs: 15 * 60 * 1000,
   limit: isProduction ? PROD_LOGIN_LIMIT : env.LOGIN_RATE_LIMIT_MAX,
+  keyGenerator: loginRateLimitKey,
   skipSuccessfulRequests: true,
   message: 'พยายามเข้าสู่ระบบหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
+});
+
+/** กัน distributed brute-force รายบัญชี (นับทุก IP ต่อ 1 อีเมล เฉพาะคำขอที่ล็อกอินไม่สำเร็จ) */
+export const loginAccountLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: PROD_LOGIN_ACCOUNT_LIMIT,
+  keyGenerator: loginAccountRateLimitKey,
+  skipSuccessfulRequests: true,
+  skip: (req) => skipWhenDisabled() || !normalizedEmailFromBody(req),
+  message: 'พยายามเข้าสู่ระบบด้วยบัญชีนี้หลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
 });
 
 /** กันการสร้างบัญชีรัว ๆ */
@@ -127,6 +168,16 @@ export const registerLimiter = createLimiter({
   windowMs: 60 * 60 * 1000,
   limit: isProduction ? PROD_REGISTER_LIMIT : env.REGISTER_RATE_LIMIT_MAX,
   message: 'สมัครสมาชิกหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
+});
+
+/** กันเดารหัสห้องเรียน (joinCode) ผ่านหน้าสมัครนักเรียน (นับเฉพาะคำขอที่มี joinCode และไม่สำเร็จ) */
+export const registerJoinCodeLimiter = createLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: PROD_JOIN_CLASSROOM_LIMIT,
+  keyGenerator: rateLimitKey,
+  skipSuccessfulRequests: true,
+  skip: (req) => skipWhenDisabled() || !hasJoinCodeInBody(req),
+  message: 'ลองกรอกรหัสเข้าห้องเรียนผิดหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง',
 });
 
 /** กันเดารหัสผ่านปัจจุบันซ้ำ ๆ ที่ endpoint เปลี่ยนรหัสผ่าน (นับแยกตาม user id) */

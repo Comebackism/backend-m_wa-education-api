@@ -5,7 +5,7 @@ import { env } from '../config/env.js';
 const ISSUER = 'wa-education-api';
 const JWT_ALGORITHM = 'HS256';
 
-export function signAccessToken(user) {
+export function signAccessToken(user, { sid } = {}) {
   return jwt.sign(
     {
       sub: user.id,
@@ -13,6 +13,7 @@ export function signAccessToken(user) {
       email: user.email,
       type: 'access',
       tokenVersion: user.tokenVersion ?? 0,
+      ...(sid ? { sid } : {}),
     },
     env.JWT_ACCESS_SECRET,
     { expiresIn: env.JWT_ACCESS_EXPIRES_IN, issuer: ISSUER, algorithm: JWT_ALGORITHM },

@@ -37,3 +37,14 @@ export function disconnectUserSockets(userId) {
   if (count > 0) io.in(room).disconnectSockets(true);
   return count;
 }
+
+/** ตัดการเชื่อมต่อทุก socket ของ session หนึ่งทันที (เช่น เมื่อออกจากระบบเฉพาะเครื่องนั้น) */
+export function disconnectSessionSockets(userId, sessionId) {
+  const io = getIO();
+  if (!io || !userId || !sessionId) return 0;
+
+  const room = Room.session(userId, sessionId);
+  const count = io.sockets.adapter.rooms.get(room)?.size ?? 0;
+  if (count > 0) io.in(room).disconnectSockets(true);
+  return count;
+}

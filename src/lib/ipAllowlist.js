@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 
-import { trustCloudflare } from '../config/env.js';
+import { trustCloudflare, trustProxy as defaultTrustProxySetting } from '../config/env.js';
 
 /**
  * ตรวจ IP/CIDR allowlist สำหรับ "จำกัดเครื่องที่เข้าทำข้อสอบ" (IP restriction)
@@ -246,17 +246,44 @@ export function normalizeIpRules(rules) {
 /** header ที่ Cloudflare / Cloudflare Tunnel ใส่มาให้ (IP จริงของผู้เรียก) */
 export const CF_CONNECTING_IP_HEADER = 'cf-connecting-ip';
 
+const TRUSTED_PROXY_NAMED_RANGES = {
+  loopback: ['127.0.0.1/8', '::1/128'],
+  linklocal: ['169.254.0.0/16', 'fe80::/10'],
+  uniquelocal: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'],
+};
+
+/** ตรวจว่า peer ที่เชื่อมต่อ TCP มาตรง ๆ (socket.remoteAddress) เป็น proxy ที่ไว้ใจได้ตาม TRUST_PROXY หรือไม่ */
+export function isTrustedProxyPeer(remoteAddress, trustProxySetting) {
+  if (!trustProxySetting) return false;
+  if (trustProxySetting === true) return true;
+  if (typeof trustProxySetting === 'number') return trustProxySetting >= 1;
+  if (typeof trustProxySetting === 'string') {
+    if (!remoteAddress || !normalizeIp(remoteAddress)) return false;
+    const rules = trustProxySetting
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .flatMap((token) => TRUSTED_PROXY_NAMED_RANGES[token] ?? [token]);
+    if (rules.length === 0) return false;
+    return isIpAllowed(remoteAddress, rules);
+  }
+  return false;
+}
+
 /**
  * ดึง client IP จาก request
  * - ปกติใช้ `req.ip` ของ Express (ถูกต้องตาม `TRUST_PROXY` ที่ตั้งไว้)
- * - ถ้าเปิด `TRUST_CLOUDFLARE=true` และมี header `CF-Connecting-IP` (Cloudflare Tunnel)
- *   จะใช้ค่านั้นเพราะแม่นกว่า `req.ip` ที่อาจเป็น IP ของ proxy ในเครื่อง
- * - ถ้าปิด `TRUST_CLOUDFLARE` จะ **ไม่สนใจ** header นี้ (กัน client ปลอม header เอง)
+ * - ถ้าเปิด `TRUST_CLOUDFLARE=true` และ peer ที่เชื่อมตรงเป็น proxy ที่ไว้ใจได้ตาม `TRUST_PROXY`
+ *   จึงจะใช้ header `CF-Connecting-IP` (กัน client ยิงตรงแล้วปลอม header เอง)
+ * - ถ้าปิด `TRUST_CLOUDFLARE` หรือไม่ได้มาจาก trusted proxy จะ **ไม่สนใจ** header นี้
  */
-export function getClientIp(req, { trustProxy = trustCloudflare } = {}) {
+export function getClientIp(
+  req,
+  { trustProxy = trustCloudflare, proxyTrust = defaultTrustProxySetting } = {},
+) {
   if (!req) return '';
 
-  if (trustProxy) {
+  if (trustProxy && isTrustedProxyPeer(req.socket?.remoteAddress, proxyTrust)) {
     const header = req.headers?.[CF_CONNECTING_IP_HEADER];
     const forwarded = Array.isArray(header) ? header[0] : header;
     if (typeof forwarded === 'string') {

@@ -2,7 +2,7 @@ import { Server } from 'socket.io';
 import { corsOrigins, env } from '../config/env.js';
 import { verifyAccessToken } from '../lib/jwt.js';
 import { prisma } from '../lib/prisma.js';
-import { extractBearerToken } from '../middleware/auth.js';
+import { extractBearerToken, isRefreshSessionActive } from '../middleware/auth.js';
 import { RealtimeClientEvent, RealtimeEvent, Room } from './events.js';
 
 /**
@@ -25,7 +25,7 @@ const defaultFindUser = (id) =>
     select: { id: true, role: true, email: true, isActive: true, tokenVersion: true },
   });
 
-async function verifyActiveAccessSocket(token, findUser) {
+async function verifyActiveAccessSocket(token, findUser, isSessionActive) {
   let payload;
   try {
     payload = verifyAccessToken(token);
@@ -52,6 +52,18 @@ async function verifyActiveAccessSocket(token, findUser) {
     return { error: 'UNAUTHORIZED: เซสชันถูกยกเลิกแล้ว' };
   }
 
+  if (payload.sid) {
+    let active;
+    try {
+      active = await isSessionActive(user.id, payload.sid);
+    } catch {
+      return { error: 'INTERNAL: ตรวจสอบบัญชีไม่สำเร็จ' };
+    }
+    if (!active) {
+      return { error: 'UNAUTHORIZED: เซสชันถูกยกเลิกแล้ว' };
+    }
+  }
+
   return { user, payload };
 }
 
@@ -59,6 +71,7 @@ export function initRealtime(
   httpServer,
   {
     findUser = defaultFindUser,
+    isSessionActive = isRefreshSessionActive,
     maxConnectionsPerUser = 5,
     maxEventsPerWindow = 20,
     eventWindowMs = 10_000,
@@ -80,7 +93,7 @@ export function initRealtime(
 
     if (!token) return next(new Error('UNAUTHORIZED: ต้องแนบ access token'));
 
-    const result = await verifyActiveAccessSocket(token, findUser);
+    const result = await verifyActiveAccessSocket(token, findUser, isSessionActive);
     if (result.error) return next(new Error(result.error));
 
     const activeCount = io.sockets.adapter.rooms.get(Room.user(result.user.id))?.size ?? 0;
@@ -91,6 +104,7 @@ export function initRealtime(
     socket.user = { id: result.user.id, role: result.user.role, email: result.user.email };
     socket.data.accessToken = token;
     socket.data.tokenExp = result.payload.exp;
+    socket.data.sessionId = result.payload.sid ?? null;
     return next();
   });
 
@@ -147,7 +161,7 @@ export function initRealtime(
       }
 
       if (reverifyIntervalMs === 0 || now - socket.data.lastVerifiedAt >= reverifyIntervalMs) {
-        const result = await verifyActiveAccessSocket(socket.data.accessToken, findUser);
+        const result = await verifyActiveAccessSocket(socket.data.accessToken, findUser, isSessionActive);
         socket.data.lastVerifiedAt = now;
         if (result.error) {
           socket.disconnect(true);
@@ -159,6 +173,7 @@ export function initRealtime(
     });
 
     socket.join(room);
+    if (socket.data.sessionId) socket.join(Room.session(id, socket.data.sessionId));
     socket.emit(RealtimeEvent.CONNECTED, {
       userId: id,
       role,

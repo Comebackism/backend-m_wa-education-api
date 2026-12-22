@@ -86,10 +86,17 @@ export function startServer() {
   }, REFRESH_CLEANUP_INTERVAL_MS);
   cleanupTimer.unref?.();
 
-  server.listen(env.PORT, () => {
-    console.log(`[api] listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
-    console.log(`[realtime] connect at ws://localhost:${env.PORT}/socket.io`);
-  });
+  const displayHost = env.HOST ?? 'localhost';
+  const onListening = () => {
+    console.log(`[api] listening on http://${displayHost}:${env.PORT} (${env.NODE_ENV})`);
+    console.log(`[realtime] connect at ws://${displayHost}:${env.PORT}/socket.io`);
+  };
+
+  if (env.HOST) {
+    server.listen(env.PORT, env.HOST, onListening);
+  } else {
+    server.listen(env.PORT, onListening);
+  }
 
   const shutdown = createShutdown({
     server,

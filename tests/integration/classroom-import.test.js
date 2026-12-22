@@ -521,6 +521,65 @@ describe('addStudentToClassroom', () => {
     assert.equal(await prisma.enrollment.count({ where: { classroomId: classroom.id } }), 1);
   });
 
+  it('ครู A สร้างเด็ก → ลบออกจากห้อง → เด็กเข้าห้องครู B → ครู A ดึงกลับไม่ได้ทั้ง addStudent และ importStudents (รวม dryRun)', async () => {
+    const teacherA = await createTeacher();
+    const teacherB = await createTeacher();
+    const classA = await createClassroom(teacherA);
+    const classB = await createClassroom(teacherB);
+
+    const { student } = await classroomService.createStudent(teacherA, {
+      email: uniqueEmail('cross-tenant'),
+      fullName: 'เด็กย้ายห้อง',
+      studentCode: 'XT001',
+      classroomId: classA.id,
+    });
+
+    await classroomService.removeStudentFromClassroom(teacherA, classA.id, student.id);
+    await classroomService.joinClassroom(student.id, classB.joinCode);
+
+    await expectApiError(
+      classroomService.addStudentToClassroom(teacherA, classA.id, { email: student.email }),
+      409,
+      /joinCode/,
+    );
+    await expectApiError(
+      classroomService.addStudentToClassroom(teacherA, classA.id, { studentCode: 'XT001' }),
+      409,
+      /joinCode/,
+    );
+    await expectApiError(
+      classroomService.addStudentToClassroom(teacherA, classA.id, { studentId: student.id }),
+      404,
+      /ไม่พบนักเรียน/,
+    );
+
+    const buffer = await rosterBuffer([['XT001', student.fullName, student.email, '']]);
+    await expectApiError(
+      classroomService.importStudentsFromFile(
+        teacherA,
+        classA.id,
+        { buffer, filename: 'r.csv' },
+        { dryRun: true },
+      ),
+      400,
+      /ข้อผิดพลาด 1 แถว/,
+      /ไม่สามารถนำเข้าอีเมลหรือรหัสนักเรียนนี้ได้/,
+    );
+    await expectApiError(
+      classroomService.importStudentsFromFile(
+        teacherA,
+        classA.id,
+        { buffer, filename: 'r.csv' },
+        { dryRun: false },
+      ),
+      400,
+      /ข้อผิดพลาด 1 แถว/,
+      /ไม่สามารถนำเข้าอีเมลหรือรหัสนักเรียนนี้ได้/,
+    );
+
+    assert.equal(await prisma.enrollment.count({ where: { classroomId: classA.id } }), 0);
+  });
+
   it('ครูเพิ่มนักเรียนของครูคนอื่นด้วย email หรือ studentCode ไม่ได้ → 409', async () => {
     const teacher = await createTeacher();
     const otherTeacher = await createTeacher();

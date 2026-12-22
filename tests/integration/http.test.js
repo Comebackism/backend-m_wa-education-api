@@ -56,10 +56,12 @@ describe('พื้นฐาน', () => {
     assert.equal(res.data.status, 'ok');
   });
 
-  it('GET /api → บอกรายการ endpoint', async () => {
+  it('GET /api → บอกรายการ endpoint และมี Cache-Control: no-store + Pragma: no-cache', async () => {
     const res = await server.client.get('/api');
     assert.equal(res.status, 200);
     assert.equal(res.data.endpoints.auth, '/api/auth');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('pragma'), 'no-cache');
   });
 
   it('เส้นทางที่ไม่รู้จัก → 404 NOT_FOUND', async () => {
@@ -133,12 +135,60 @@ describe('auth ผ่าน HTTP', () => {
     assert.equal(again.status, 401);
   });
 
-  it('logout → 204 และ refresh ต่อไม่ได้', async () => {
-    const { refreshToken } = await registerTeacher(uniqueEmail('teacher'));
-    const out = await server.client.post('/api/auth/logout', { refreshToken });
+  it('logout → 204, ตัด access token ของ session นั้นทันที (session อื่นยังใช้ได้) และ refresh ต่อไม่ได้', async () => {
+    const {
+      user,
+      accessToken: access1,
+      refreshToken: refresh1,
+    } = await registerTeacher(uniqueEmail('teacher'));
+    const login2 = await server.client.post('/api/auth/login', {
+      email: user.email,
+      password: PASSWORD,
+      role: 'TEACHER',
+    });
+    assert.equal(login2.status, 200);
+    const access2 = login2.data.accessToken;
+
+    const out = await server.client.post('/api/auth/logout', { refreshToken: refresh1 });
     assert.equal(out.status, 204);
-    const res = await server.client.post('/api/auth/refresh', { refreshToken });
+
+    // ตรวจสิทธิ์ทันทีหลัง logout: session1 โดน 401 ส่วน session2 ยังใช้ได้
+    const me1 = await server.client.get('/api/auth/me', { token: access1 });
+    assert.equal(me1.status, 401);
+    assert.equal(me1.headers.get('cache-control'), 'no-store');
+
+    const me2 = await server.client.get('/api/auth/me', { token: access2 });
+    assert.equal(me2.status, 200);
+
+    // ยิง refresh token เดิมซ้ำหลัง logout → 401 (และ replay detection จะเพิกถอน session อื่นด้วย)
+    const res = await server.client.post('/api/auth/refresh', { refreshToken: refresh1 });
     assert.equal(res.status, 401);
+  });
+
+  it('POST /api/auth/logout-all → 204 และตัด access/refresh token ทุก session ทันที', async () => {
+    const {
+      user,
+      accessToken: access1,
+      refreshToken: refresh1,
+    } = await registerTeacher(uniqueEmail('teacher'));
+    const login2 = await server.client.post('/api/auth/login', {
+      email: user.email,
+      password: PASSWORD,
+      role: 'TEACHER',
+    });
+    assert.equal(login2.status, 200);
+    const { accessToken: access2, refreshToken: refresh2 } = login2.data;
+
+    const unauth = await server.client.post('/api/auth/logout-all', {});
+    assert.equal(unauth.status, 401);
+
+    const outAll = await server.client.post('/api/auth/logout-all', {}, { token: access1 });
+    assert.equal(outAll.status, 204);
+
+    assert.equal((await server.client.get('/api/auth/me', { token: access1 })).status, 401);
+    assert.equal((await server.client.get('/api/auth/me', { token: access2 })).status, 401);
+    assert.equal((await server.client.post('/api/auth/refresh', { refreshToken: refresh1 })).status, 401);
+    assert.equal((await server.client.post('/api/auth/refresh', { refreshToken: refresh2 })).status, 401);
   });
 
   it('เปลี่ยนรหัสผ่าน: รหัสเดิมผิด → 400, สำเร็จ → ออก token ใหม่', async () => {

@@ -1,10 +1,10 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { ApiError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { env, isProduction } from '../config/env.js';
 import { hashPassword, verifyPassword } from '../lib/password.js';
 import { hashToken, signAccessToken, signRefreshToken, verifyRefreshToken } from '../lib/jwt.js';
-import { disconnectUserSockets } from '../realtime/emit.js';
+import { disconnectSessionSockets, disconnectUserSockets } from '../realtime/emit.js';
 
 const REVOKED_TOKEN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -22,12 +22,14 @@ function getDummyPasswordHash() {
  * ออก access + refresh token แล้วเก็บ refresh token แบบ hash ลง DB
  */
 async function issueTokens(user, userAgent, db = prisma) {
-  const accessToken = signAccessToken(user);
+  const sessionId = randomUUID();
+  const accessToken = signAccessToken(user, { sid: sessionId });
   const refreshToken = signRefreshToken(user);
   const payload = verifyRefreshToken(refreshToken);
 
   await db.refreshToken.create({
     data: {
+      id: sessionId,
       userId: user.id,
       tokenHash: hashToken(refreshToken),
       expiresAt: new Date(payload.exp * 1000),
@@ -250,10 +252,31 @@ export async function refresh(refreshToken, userAgent) {
 
 export async function logout(refreshToken) {
   if (!refreshToken) return;
+  const stored = await prisma.refreshToken.findUnique({
+    where: { tokenHash: hashToken(refreshToken) },
+    select: { id: true, userId: true, revokedAt: true },
+  });
+  if (!stored || stored.revokedAt) return;
+
   await prisma.refreshToken.updateMany({
-    where: { tokenHash: hashToken(refreshToken), revokedAt: null },
+    where: { id: stored.id, revokedAt: null },
     data: { revokedAt: new Date() },
   });
+  disconnectSessionSockets(stored.userId, stored.id);
+}
+
+export async function logoutAll(userId) {
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: userId },
+      data: { tokenVersion: { increment: 1 } },
+    });
+    await tx.refreshToken.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  });
+  disconnectUserSockets(userId);
 }
 
 export async function cleanupExpiredRefreshTokens(now = new Date(), db = prisma) {

@@ -4,8 +4,9 @@ import { createServer } from 'node:http';
 import { io as ioClient } from 'socket.io-client';
 
 import { disconnectDatabase, resetDatabase } from '../helpers/db.js';
-import { createStudent, createTeacher } from '../helpers/fixtures.js';
+import { DEFAULT_PASSWORD, createStudent, createTeacher } from '../helpers/fixtures.js';
 import { createApp } from '../../src/app.js';
+import * as authService from '../../src/services/auth.service.js';
 import { signAccessToken, signRefreshToken } from '../../src/lib/jwt.js';
 import { disconnectUserSockets, emitToUser, emitToUsers } from '../../src/realtime/emit.js';
 import { closeRealtime, getIO, initRealtime, isRealtimeReady } from '../../src/realtime/index.js';
@@ -197,5 +198,41 @@ describe('emitToUser / emitToUsers', () => {
     assert.equal(disconnectUserSockets(teacher.id), 1);
     await disconnected;
     socket.close();
+  });
+
+  it('login 2 session → logout session 1 ตัดเฉพาะ socket 1 และ logoutAll ตัด socket 2 ทันที', async () => {
+    const teacher = await createTeacher();
+    const session1 = await authService.login({
+      email: teacher.email,
+      password: DEFAULT_PASSWORD,
+      role: 'TEACHER',
+    });
+    const session2 = await authService.login({
+      email: teacher.email,
+      password: DEFAULT_PASSWORD,
+      role: 'TEACHER',
+    });
+
+    const s1 = connect({ token: session1.tokens.accessToken });
+    await once(s1, 'connected');
+    const s2 = connect({ token: session2.tokens.accessToken });
+    await once(s2, 'connected');
+
+    const s1Disconnected = once(s1, 'disconnect');
+    await authService.logout(session1.tokens.refreshToken);
+    await s1Disconnected;
+
+    // socket 2 ยังอยู่และตอบ ping ได้
+    const pongPromise = once(s2, 'pong');
+    s2.emit('ping');
+    const pong = await pongPromise;
+    assert.equal(pong.pong, true);
+
+    const s2Disconnected = once(s2, 'disconnect');
+    await authService.logoutAll(teacher.id);
+    await s2Disconnected;
+
+    s1.close();
+    s2.close();
   });
 });

@@ -40,6 +40,7 @@ const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().positive().default(4000),
+    HOST: z.string().trim().min(1).optional(),
     DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
     JWT_ACCESS_SECRET: z.string().min(16, 'JWT_ACCESS_SECRET must be at least 16 chars'),
     JWT_REFRESH_SECRET: z.string().min(16, 'JWT_REFRESH_SECRET must be at least 16 chars'),
@@ -147,9 +148,9 @@ export const trustProxy = resolveTrustProxy(env.TRUST_PROXY, { isProduction });
 export const trustProxyEnabled = isTrustProxyEnabled(trustProxy);
 
 /**
- * ไว้ใจ header `CF-Connecting-IP` ของ Cloudflare หรือไม่ (fail-closed: ต้องตั้ง TRUST_CLOUDFLARE=true เท่านั้น)
+ * ไว้ใจ header `CF-Connecting-IP` ของ Cloudflare หรือไม่ (fail-closed: ต้องตั้ง TRUST_CLOUDFLARE=true และเปิด TRUST_PROXY ด้วย)
  */
-export const trustCloudflare = env.TRUST_CLOUDFLARE === 'true';
+export const trustCloudflare = env.TRUST_CLOUDFLARE === 'true' && trustProxyEnabled;
 
 /** เปิดเอกสาร Swagger UI หรือไม่ (ค่าเริ่มต้น: เปิดทุกโหมดยกเว้น production) */
 export const docsEnabled = env.DOCS_ENABLED ? env.DOCS_ENABLED === 'true' : !isProduction;

@@ -11,11 +11,15 @@ import {
   heavyActionLimiter,
   importLimiter,
   joinClassroomLimiter,
+  loginAccountLimiter,
+  loginAccountRateLimitKey,
   loginLimiter,
+  loginRateLimitKey,
   logoutLimiter,
   rateLimitKey,
   refreshLimiter,
   refreshTokenOrIpRateLimitKey,
+  registerJoinCodeLimiter,
   userOrIpRateLimitKey,
 } from '../../src/middleware/rateLimit.js';
 
@@ -81,6 +85,25 @@ describe('userOrIpRateLimitKey', () => {
   });
 });
 
+describe('loginRateLimitKey & loginAccountRateLimitKey', () => {
+  it('loginRateLimitKey แยกตาม IP + normalized email และถอยเป็น IP เมื่อไม่มี email', () => {
+    assert.equal(
+      loginRateLimitKey({ ip: '203.0.113.9', body: { email: '  Student1@Test.Local ' } }),
+      '203.0.113.9:student1@test.local',
+    );
+    assert.equal(loginRateLimitKey({ ip: '203.0.113.9', body: {} }), '203.0.113.9');
+    assert.equal(loginRateLimitKey({ ip: '203.0.113.9', body: { email: 123 } }), '203.0.113.9');
+  });
+
+  it('loginAccountRateLimitKey ผูกตาม normalized email', () => {
+    assert.equal(
+      loginAccountRateLimitKey({ body: { email: '  Victim@School.AC.TH ' } }),
+      'account:victim@school.ac.th',
+    );
+    assert.equal(loginAccountRateLimitKey({ body: {} }), 'account:');
+  });
+});
+
 describe('bearerOrIpRateLimitKey & refreshTokenOrIpRateLimitKey', () => {
   it('bearerOrIpRateLimitKey ใช้ user:<sub> สำหรับ access token ที่ถูกต้อง และ fallback เป็น IP เมื่อไม่ถูกต้อง/ผิดประเภท', () => {
     const access = signAccessToken({ id: 'student-1', role: 'STUDENT', email: 's1@test.local' });
@@ -143,6 +166,10 @@ describe('bearerOrIpRateLimitKey & refreshTokenOrIpRateLimitKey', () => {
       '203.0.113.51',
     );
     assert.equal(refreshTokenOrIpRateLimitKey({ ip: '203.0.113.51' }), '203.0.113.51');
+    assert.equal(
+      refreshTokenOrIpRateLimitKey({ user: { id: 'u-logout-all' }, ip: '203.0.113.51' }),
+      'user:u-logout-all',
+    );
   });
 });
 
@@ -395,6 +422,114 @@ describe('การบังคับใช้ 429 rate limit', () => {
             headers: { Authorization: `Bearer ${accessB}`, 'CF-Connecting-IP': natIp },
           });
           assert.equal(allowedGlobalB.status, 200);
+        },
+      );
+    });
+  });
+
+  it('NAT isolation ของ loginLimiter, distributed brute-force ใน loginAccountLimiter และ registerJoinCodeLimiter', async () => {
+    await withRateLimitEnabled(async () => {
+      await withExpressApp(
+        (app) => {
+          app.use(express.json());
+          app.post('/api/login-ip', loginLimiter, (_req, res) => res.status(401).json({ ok: false }));
+          app.post('/api/login', loginLimiter, loginAccountLimiter, (req, res) => {
+            if (req.body?.ok) return res.status(200).json({ ok: true });
+            return res.status(401).json({ ok: false });
+          });
+          app.post('/api/student/register', registerJoinCodeLimiter, (req, res) => {
+            if (req.body?.ok) return res.status(201).json({ ok: true });
+            return res.status(404).json({ ok: false });
+          });
+        },
+        async (baseUrl) => {
+          // 1) NAT isolation: นักเรียนคนละอีเมลบน IP เดียวกันไม่ล็อกกันเอง
+          const natIp = '198.51.100.120';
+          for (let i = 0; i < env.LOGIN_RATE_LIMIT_MAX; i += 1) {
+            const r = await fetch(`${baseUrl}/api/login-ip`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': natIp },
+              body: JSON.stringify({ email: 'nat-a@test.local' }),
+            });
+            assert.equal(r.status, 401);
+          }
+          const blockedNatA = await fetch(`${baseUrl}/api/login-ip`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': natIp },
+            body: JSON.stringify({ email: 'nat-a@test.local' }),
+          });
+          assert.equal(blockedNatA.status, 429);
+
+          const allowedNatB = await fetch(`${baseUrl}/api/login-ip`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': natIp },
+            body: JSON.stringify({ email: 'nat-b@test.local' }),
+          });
+          assert.equal(allowedNatB.status, 401);
+
+          // 2) Distributed brute-force: 20 IP บนอีเมลเดียว → ครั้งที่ 21 ได้ 429
+          const victimEmail = 'victim@test.local';
+          for (let i = 1; i <= 20; i += 1) {
+            const r = await fetch(`${baseUrl}/api/login`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': `198.51.101.${i}` },
+              body: JSON.stringify({ email: victimEmail }),
+            });
+            assert.equal(r.status, 401);
+          }
+          const blockedAccount = await fetch(`${baseUrl}/api/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.101.21' },
+            body: JSON.stringify({ email: victimEmail }),
+          });
+          assert.equal(blockedAccount.status, 429);
+
+          // ล็อกอินสำเร็จ (200) ไม่นับรวม และไม่ส่ง email ข้าม limiter
+          const okLogin = await fetch(`${baseUrl}/api/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.101.22' },
+            body: JSON.stringify({ email: 'other@test.local', ok: true }),
+          });
+          assert.equal(okLogin.status, 200);
+
+          // 3) registerJoinCodeLimiter: สมัครสำเร็จหรือไม่มี joinCode ไม่โดนจำกัด, พลาดพร้อม joinCode 10 ครั้ง → ครั้งที่ 11 ได้ 429
+          const joinIp = '198.51.100.130';
+          const noCodeOk = await fetch(`${baseUrl}/api/student/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': joinIp },
+            body: JSON.stringify({}),
+          });
+          assert.equal(noCodeOk.status, 404);
+
+          const withCodeSuccess = await fetch(`${baseUrl}/api/student/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': joinIp },
+            body: JSON.stringify({ joinCode: 'GOOD01', ok: true }),
+          });
+          assert.equal(withCodeSuccess.status, 201);
+
+          for (let i = 0; i < 10; i += 1) {
+            const failJoin = await fetch(`${baseUrl}/api/student/register`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': joinIp },
+              body: JSON.stringify({ joinCode: 'BAD999' }),
+            });
+            assert.equal(failJoin.status, 404);
+          }
+          const blockedJoin = await fetch(`${baseUrl}/api/student/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': joinIp },
+            body: JSON.stringify({ joinCode: 'BAD999' }),
+          });
+          assert.equal(blockedJoin.status, 429);
+
+          // ไม่มี joinCode ยังคงไม่ติด registerJoinCodeLimiter
+          const stillAllowedNoCode = await fetch(`${baseUrl}/api/student/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': joinIp },
+            body: JSON.stringify({}),
+          });
+          assert.equal(stillAllowedNoCode.status, 404);
         },
       );
     });
